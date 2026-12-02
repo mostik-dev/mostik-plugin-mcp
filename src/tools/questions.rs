@@ -35,8 +35,11 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let limit = limit(args, 25);
     let groups = terms(args, false)?;
     let mut notes = Vec::new();
-    // Of a topic, the messages after which what came was read; of a chat, all up to the end of the period.
+    // Of a topic, the messages after which what came was read, and the threads read; of a chat, all up to
+    // the end of the period, and where to read on from.
     let mut followed: Option<BTreeSet<Key>> = None;
+    let mut threads: BTreeSet<(String, u64)> = BTreeSet::new();
+    let mut next = None;
     let (list, about) = if groups.is_empty() {
         let [chat] = &scope.chats[..] else {
             return Err(either(
@@ -45,14 +48,8 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             )
             .into());
         };
-        let (list, more) = latest(work, chat, &scope)?;
-        if let (true, Some(first)) = (more, list.first()) {
-            notes.push(tr!(
-                "Раньше в чате есть ещё: повторите с until={}.",
-                "There is more in the chat before: repeat with until={}.",
-                work.now.exact(first.ts)
-            ));
-        }
+        let (list, before) = latest(work, chat, &scope)?;
+        next = before;
         let from = list
             .first()
             .map(|m| tr!(" с {}", " since {}", work.now.at(m.ts)))
@@ -72,6 +69,11 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
                 .flat_map(|d| d.messages().into_iter().filter(|m| d.followed(m)).map(key))
                 .collect(),
         );
+        threads = found
+            .iter()
+            .filter(|d| d.all.is_some())
+            .filter_map(|d| Some((d.chat.clone(), d.thread?)))
+            .collect();
         let unread = found.iter().filter(|d| d.all.is_none()).count();
         if unread > 0 {
             notes.push(tr!(
@@ -89,13 +91,37 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             tr!("вокруг {}", "around {}", groups_text(&groups)),
         )
     };
-    let stand = standing(&list, &scope, followed.as_ref());
+    let mut stand = standing(&list, &scope, followed.as_ref(), &threads);
+    let all = stand.len();
+    // The latest `limit`: the rest from the oldest shown on, which an exact time gives back.
+    if all > limit {
+        stand.truncate(limit);
+        next = stand.last().map(|(m, _)| m.ts);
+    }
+    match (groups.is_empty(), next) {
+        (true, Some(at)) => notes.push(tr!(
+            "Раньше есть ещё: повторите с until={}.",
+            "There is more before: repeat with until={}.",
+            work.now.exact(at)
+        )),
+        (false, _) if all > limit => notes.push(tr!(
+            "Не показаны ещё {} более ранних: сузьте период или тему.",
+            "{} earlier ones are not shown: narrow the period or the topic.",
+            all - limit
+        )),
+        _ => {}
+    }
     let mut out = tr!(
-        "Вопросы {about}: {}. Вопрос узнаётся по «?» и словам, ответ по месту: ответить могли в другом чате или на \
+        "Вопросы {about}: {}{}. Вопрос узнаётся по «?» и словам, ответ по месту: ответить могли в другом чате или на \
          созвоне, а реплика рядом может быть не об этом. Время {}.\n",
-        "Questions {about}: {}. A question is told by «?» and by words, an answer by its place: it may have been \
+        "Questions {about}: {}{}. A question is told by «?» and by words, an answer by its place: it may have been \
          answered in another chat or on a call, and a message beside it may be about something else. Times in {}.\n",
-        stand.len(),
+        all,
+        if all > limit {
+            tr!(", показаны последние {limit}", ", the latest {limit} shown")
+        } else {
+            String::new()
+        },
         work.now.zone()
     );
     type Is = fn(&Standing) -> bool;
@@ -130,7 +156,7 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         }
         out += &format!("\n{head}: {}\n", of.len());
         for (i, (m, s)) in of.iter().enumerate() {
-            if i == limit || out.len() > MAX_ANSWER * 9 / 10 {
+            if out.len() > MAX_ANSWER * 9 / 10 {
                 out += &tr!(
                     "… ещё {}: сузьте период или тему\n",
                     "… {} more: narrow the period or the topic\n",
@@ -152,32 +178,39 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     Ok(work.finish(out, &scope, &notes))
 }
 
-/// The latest pages of a chat in the period, and whether there is more before them.
-fn latest(work: &mut Work, chat: &str, scope: &Scope) -> Result<(Vec<MessageView>, bool), String> {
+/// The latest pages of a chat in the period, and the time to read on from when there is more.
+fn latest(work: &mut Work, chat: &str, scope: &Scope) -> Result<(Vec<MessageView>, Option<u64>), String> {
     let (mut list, mut before) = (Vec::new(), scope.until);
-    for _ in 0..PAGES {
+    for read in 0..PAGES {
         let Some(page) = work.history(chat, before, PAGE) else {
-            return match list.is_empty() {
-                true => Err(work.refusal()),
-                false => Ok((list, true)),
+            return match read {
+                0 => Err(work.refusal()),
+                _ => Ok((list, before)),
             };
         };
         list = merged([page.messages, list]);
         before = page.more;
         if page.more.is_none_or(|at| scope.since.is_some_and(|s| at <= s)) {
-            return Ok((list, false));
+            return Ok((list, None));
         }
     }
-    Ok((list, true))
+    Ok((list, before))
 }
 
 /// The questions of `list` (oldest first) in the scope and how each stands, the latest first. What came
-/// after the messages of `followed` was read; without it, all that came up to the end of the period.
-fn standing(list: &[MessageView], scope: &Scope, followed: Option<&BTreeSet<Key>>) -> Vec<(MessageView, Standing)> {
+/// after the messages of `followed` was read, and the replies of `threads`; without `followed`, all that
+/// came up to the end of the period.
+fn standing(
+    list: &[MessageView],
+    scope: &Scope,
+    followed: Option<&BTreeSet<Key>>,
+    threads: &BTreeSet<(String, u64)>,
+) -> Vec<(MessageView, Standing)> {
     let asks: Vec<bool> = list.iter().map(|m| question(&m.text)).collect();
     let mut out = Vec::new();
     for (i, m) in list.iter().enumerate().filter(|(i, m)| asks[*i] && scope.has(m)) {
-        let mut stands = standing_of(m, &list[i + 1..], &asks[i + 1..]);
+        let thread_read = thread_of(m).is_some_and(|t| threads.contains(&(m.chat.clone(), t)));
+        let mut stands = standing_of(m, &list[i + 1..], &asks[i + 1..], thread_read);
         let read = match followed {
             Some(followed) => followed.contains(&key(m)),
             None => scope.until.is_none_or(|until| until.saturating_sub(m.ts) > EPISODE_GAP),
@@ -191,7 +224,7 @@ fn standing(list: &[MessageView], scope: &Scope, followed: Option<&BTreeSet<Key>
     out
 }
 
-fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool]) -> Standing {
+fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool], thread_read: bool) -> Standing {
     let thread = thread_of(m);
     let start: String = m.text.chars().take(30).collect();
     let answers = |r: &MessageView| {
@@ -213,7 +246,7 @@ fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool]) -> Standin
     }
     match (asked, m.replies) {
         (true, _) => Standing::Asked,
-        (false, n) if n > 0 => Standing::Unread(n),
+        (false, n) if n > 0 && !thread_read => Standing::Unread(n),
         _ => Standing::Unanswered,
     }
 }
@@ -228,7 +261,7 @@ mod tests {
 
     fn of(list: &[MessageView]) -> Standing {
         let asks: Vec<bool> = list.iter().map(|m| question(&m.text)).collect();
-        standing_of(&list[0], &list[1..], &asks[1..])
+        standing_of(&list[0], &list[1..], &asks[1..], false)
     }
 
     #[test]
@@ -256,7 +289,17 @@ mod tests {
             thread: Some(root.ts),
             ..said("c", 1, "Б", "Пятница")
         };
-        assert!(matches!(of(&[root, reply]), Standing::Answered(_)));
+        assert!(matches!(of(&[root.clone(), reply]), Standing::Answered(_)));
+        // A thread read whole, with no reply that may answer: no answer, not an unread one.
+        let own = MessageView {
+            thread: Some(root.ts),
+            ..said("c", 1, "А", "ау?")
+        };
+        let asks = [question(&own.text)];
+        assert_eq!(
+            standing_of(&root, std::slice::from_ref(&own), &asks, true),
+            Standing::Unanswered
+        );
     }
 
     #[test]
@@ -282,11 +325,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            out.contains("in «Оплата» since 2026-11-30 23:11: 200.") && out.contains("«вопрос 0?»"),
+            out.contains("in «Оплата» since 2026-11-30 23:11: 200, the latest 25 shown.")
+                && out.contains("«вопрос 24?»"),
             "{out}"
         );
         assert!(
-            next.contains("«вопрос 200?»") && !next.contains("«вопрос 199?»"),
+            next.contains("«вопрос 25?»") && !next.contains("«вопрос 24?»"),
             "{next}"
         );
         host.chats.push(chat("cbbbbbb002", "Релизы"));
