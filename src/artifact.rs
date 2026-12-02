@@ -156,7 +156,13 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
             .map_or(0, |(i, c)| i + c.len_utf8());
         let end = at + 3 + address_len(&rest[at + 3..]);
         keys(&rest[..start], &mut out);
-        let address = bare_word(&rest[start..end]);
+        // Markup opened before the scheme is closed at the end of the address.
+        let lead = rest[..start].chars().rev().take_while(|c| "*_~`".contains(*c)).count();
+        let mut address = bare_word(&rest[start..end]);
+        for _ in 0..lead {
+            address = address.strip_suffix(['*', '_', '~', '`']).unwrap_or(address);
+        }
+        let address = bare_word(address);
         if address.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
             out.push(page_or_ticket(address));
         }
@@ -178,7 +184,7 @@ fn address_len(s: &str) -> usize {
         match c {
             '(' => round += 1,
             '[' => square += 1,
-            ')' if round == 0 => return i,
+            ')' | ',' if round == 0 => return i,
             ']' if square == 0 => return i,
             ')' => round -= 1,
             ']' => square -= 1,
