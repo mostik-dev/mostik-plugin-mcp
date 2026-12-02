@@ -99,14 +99,20 @@ impl Chats {
             "… the titles are NOT SHOWN: too many chats\n",
         )
         .to_owned();
+        let left = |n: usize| {
+            tr!(
+                "… НЕ ПОКАЗАНО: {}; называйте их частью названия\n",
+                "… NOT SHOWN: {}; name them by a part of the title\n",
+                chats(n)
+            )
+        };
+        // Room for the line of those left out, whatever their number.
+        let note = left(self.list.len()).len() + 4;
         for (i, (alias, c)) in self.list.iter().enumerate() {
             let line = format!("{alias}{}\n", marks(c));
-            if out.len() + line.len() + 80 > room {
-                out += &tr!(
-                    "… НЕ ПОКАЗАНО: {}; называйте их частью названия\n",
-                    "… NOT SHOWN: {}; name them by a part of the title\n",
-                    chats(self.list.len() - i)
-                );
+            let last = i + 1 == self.list.len();
+            if out.len() + line.len() + if last { 0 } else { note } > room {
+                out += &left(self.list.len() - i);
                 break;
             }
             out += &line;
@@ -181,7 +187,7 @@ impl Chats {
         let plain = bare.trim_start_matches(['#', '@']).trim();
         let shown = one_line(given, TITLE);
         let titled = |s: &str| !s.is_empty() && self.views().any(|c| c.title.trim() == s);
-        if plain.trim_matches('…').trim().is_empty() && !titled(given) {
+        if plain.trim_matches('…').trim().is_empty() && !titled(given) && !titled(bare) {
             return Err(tr!(
                 "чат «{shown}» не назван: укажите имя или часть названия из list_sources",
                 "chat «{shown}» is not named: give its alias or a part of its title from list_sources"
@@ -462,6 +468,8 @@ mod tests {
             chat("ffffff6", "Планы на год и день"),
             chat("gggggg7", &long),
             chat("hhhhhh8", "aaaaaa1"),
+            chat("iiiiii9", "#"),
+            chat("jjjjjj0", "…"),
         ];
         let c = Chats::of(&all, |_| true);
         for (name, id) in [
@@ -472,6 +480,8 @@ mod tests {
             ("Планы на год и м…", "eeeeee5"),
             ("aaaaaa", "aaaaaa1"),
             ("aaaaaa1", "aaaaaa1"),
+            ("«#»", "iiiiii9"),
+            ("«…»", "jjjjjj0"),
             (&c.title("gggggg7"), "gggggg7"),
             (&format!("«{}»", c.title("gggggg7")), "gggggg7"),
         ] {
@@ -501,6 +511,10 @@ mod tests {
         let most = in_lang(Lang::En, || of(400, &long).lines(22_000));
         assert!(most.len() <= 22_000 && most.contains("titles are NOT SHOWN") && !most.contains("… NOT SHOWN"));
         assert!((0..400).all(|i| most.contains(&format!("{i:04}\n"))));
+        for room in [300, 1000, 5000] {
+            let few = in_lang(Lang::Ru, || of(800, &long).lines(room));
+            assert!(few.len() <= room, "{room}: {}", few.len());
+        }
         let all = in_lang(Lang::En, || of(800, &long).lines(22_000));
         let last = all.lines().last().unwrap();
         let left: usize = last["… NOT SHOWN: ".len()..]

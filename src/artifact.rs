@@ -29,19 +29,34 @@ const NOT_TICKETS: &[&str] = &[
 /// What an agent names: a ticket, a page or else a file.
 pub fn artifact(s: &str) -> Artifact {
     let s = s.trim();
+    let host_first = s
+        .split_once('/')
+        .is_some_and(|(host, _)| host.contains('.') && !host.contains(' '));
+    let is_page = s.contains("://") || host_first || fold(s).starts_with("www.");
+    // A file's name may look like a key: `report-2026.pdf`.
+    if !is_page && named_file(s) {
+        return file(s);
+    }
     if let Some(key) = tickets(s).into_iter().next() {
         return Artifact {
             id: format!("ticket:{key}"),
             shown: key,
         };
     }
-    let host_first = s
-        .split_once('/')
-        .is_some_and(|(host, _)| host.contains('.') && !host.contains(' '));
-    if s.contains("://") || host_first || fold(s).starts_with("www.") {
+    if is_page {
         return page(s);
     }
     file(s)
+}
+
+/// Whether `s` is a file's name by its extension: a dot and one to five letters and digits, a letter among them.
+fn named_file(s: &str) -> bool {
+    s.rsplit_once('.').is_some_and(|(name, ext)| {
+        !name.trim().is_empty()
+            && (1..=5).contains(&ext.len())
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            && ext.bytes().any(|b| b.is_ascii_alphabetic())
+    })
 }
 
 fn file(s: &str) -> Artifact {
@@ -107,29 +122,32 @@ fn tickets(s: &str) -> Vec<String> {
     out
 }
 
-/// What a word of a message points at: a ticket written in capitals or in an address, or a page.
-fn pointed(word: &str) -> Option<Artifact> {
+/// What a word of a message points at: tickets written in capitals or in an address, or a page.
+fn pointed(word: &str) -> Vec<Artifact> {
     let word = word.trim_matches([
         '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
     ]);
     let is_page = word.contains("://") || bare_page(word);
-    match tickets(word).into_iter().next() {
-        Some(key) if is_page || word.contains(&key) => Some(Artifact {
+    let keys: Vec<Artifact> = tickets(word)
+        .into_iter()
+        .filter(|key| is_page || word.contains(key.as_str()))
+        .map(|key| Artifact {
             id: format!("ticket:{key}"),
             shown: key,
-        }),
-        _ if is_page => Some(page(word)),
-        _ => None,
+        })
+        .collect();
+    match keys.is_empty() && is_page {
+        true => vec![page(word)],
+        false => keys,
     }
 }
 
-/// An address without its scheme: a host whose last part is of letters, and a path.
+/// An address without its scheme: `www.` and a host, or a host whose last part is of letters, and a path.
 fn bare_page(word: &str) -> bool {
-    let Some((host, path)) = word.split_once('/') else {
-        return false;
-    };
+    let (host, path) = word.split_once('/').unwrap_or((word, ""));
     let top = host.rsplit_once('.').map_or("", |(_, top)| top);
-    !path.is_empty() && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic)
+    let named = top.chars().count() >= 2 && top.chars().all(char::is_alphabetic);
+    named && (!path.is_empty() || fold(host).starts_with("www."))
 }
 
 /// The texts of a message that are written in it: its own, its quote's and forwards'.
@@ -158,11 +176,11 @@ impl Artifact {
             };
         }
         let mut near = Points::No;
-        for word in texts(m).flat_map(str::split_whitespace).filter(|w| w.contains('/')) {
-            match pointed(word).map(|a| self.near(&a)) {
-                Some(Points::Exactly) => return Points::Exactly,
-                Some(Points::Near) => near = Points::Near,
-                _ => {}
+        for a in texts(m).flat_map(str::split_whitespace).flat_map(pointed) {
+            match self.near(&a) {
+                Points::Exactly => return Points::Exactly,
+                Points::Near => near = Points::Near,
+                Points::No => {}
             }
         }
         near
@@ -201,7 +219,7 @@ pub fn artifacts(m: &MessageView) -> Vec<Artifact> {
     let mut out: Vec<Artifact> = Vec::new();
     let found = texts(m)
         .flat_map(str::split_whitespace)
-        .filter_map(pointed)
+        .flat_map(pointed)
         .chain(m.files.iter().map(|f| file(f)));
     for a in found {
         if out.len() == 50 {
@@ -262,6 +280,12 @@ mod tests {
         );
         assert_eq!(artifact("https://wiki.ru").queries(), ["wiki.ru"]);
         assert_eq!(artifact("Макет v2.fig").id, "file:макет v2.fig");
+        assert_eq!(artifact("report-2026.pdf").id, "file:report-2026.pdf");
+        assert_eq!(artifact("PAY-12.").id, "ticket:PAY-12");
+        for s in ["www.wiki.ru", "www.wiki.ru/"] {
+            assert_eq!(artifact(s).id, "url:wiki.ru", "{s}");
+            assert_eq!(artifact(s).is_in(&of(&format!("см. {s}."))), Points::Exactly, "{s}");
+        }
     }
 
     #[test]
@@ -281,6 +305,16 @@ mod tests {
         assert_eq!(is("PAY-1", &m), Points::No);
         assert_eq!(is("PAY-12", &of("по pay-12 и PAY-7/PAY-9")), Points::Exactly);
         assert_eq!(is("PAY-9", &of("по pay-12 и PAY-7/PAY-9")), Points::Exactly);
+        let both: Vec<String> = artifacts(&of("PAY-7/PAY-9, PAY-8,PAY-10"))
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(both, ["ticket:PAY-7", "ticket:PAY-9", "ticket:PAY-8", "ticket:PAY-10"]);
+        let report = MessageView {
+            files: vec!["report-2026.pdf".into()],
+            ..of("")
+        };
+        assert_eq!(is("report-2026.pdf", &report), Points::Exactly);
         assert_eq!(is("PAY-12", &of("PAY-123 отменяем, pay-12a тоже")), Points::No);
         assert_eq!(is("схема.png", &of("смотри Схема.PNG в облаке")), Points::Exactly);
         let page = "https://wiki.ru/refund";
