@@ -65,6 +65,20 @@ impl Now {
         format!("{} {}", self.date(ts), self.time(ts))
     }
 
+    /// A time exactly, as [`Now::parse`] reads it back: `2026-11-28T14:05:30.000001` of the user's zone.
+    pub fn exact(self, ts: u64) -> String {
+        let local = self.local(ts);
+        let (y, m, d) = civil(local.div_euclid(86_400));
+        let s = local.rem_euclid(86_400);
+        format!(
+            "{y}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:06}",
+            s / 3600,
+            s / 60 % 60,
+            s % 60,
+            ts % 1_000_000
+        )
+    }
+
     /// The user's zone: `UTC+03:00`.
     pub fn zone(self) -> String {
         let o = self.0.utc_offset_min;
@@ -89,7 +103,9 @@ impl Now {
     /// Russian), `2026-11-28`, `28.11.2026`, `2026-11-28T14:05[:30[.5]][Z|+03:00]`, or as answers write
     /// it. A date is its start, or for `end` the start of the next day.
     pub fn parse(self, s: &str, end: bool) -> Result<u64, String> {
-        self.read(&s.trim().to_lowercase(), end).ok_or_else(|| {
+        // As an answer has it at the end of a sentence.
+        let bare = s.trim().trim_end_matches(['.', ',', ';']);
+        self.read(&bare.to_lowercase(), end).ok_or_else(|| {
             tr!(
                 "«{}» не время: пишите 7d, 24h, вчера, 2026-11-28 или 2026-11-28T14:05",
                 "«{}» is not a time: write 7d, 24h, yesterday, 2026-11-28 or 2026-11-28T14:05",
@@ -280,6 +296,7 @@ mod tests {
             let [ru, en] = Lang::ALL.map(|l| in_lang(l, || now().parse(s, false)));
             assert!(ru.is_ok() && ru == en, "{s}");
         }
+        assert_eq!(now().parse(&now().exact(NOW + 1_234_567), false), Ok(NOW + 1_234_567));
         for lang in Lang::ALL {
             let minute = NOW / MINUTE * MINUTE;
             assert_eq!(in_lang(lang, || now().parse(&now().at(minute), false)), Ok(minute));

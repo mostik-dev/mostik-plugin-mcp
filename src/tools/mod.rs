@@ -4,8 +4,11 @@
 mod access;
 mod chat;
 mod discussions;
+mod history;
 mod people;
+mod questions;
 mod search;
+mod trace;
 
 use std::collections::BTreeMap;
 
@@ -49,6 +52,9 @@ fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Str
         "find_discussions" => discussions::find(&mut work, args),
         "read_discussion" => discussions::read(&mut work, args),
         "read_chat" => chat::read(&mut work, args),
+        "statement_history" => history::of(&mut work, args),
+        "open_questions" => questions::open(&mut work, args),
+        "trace_artifact" => trace::trace(&mut work, args),
         "list_participants" => people::list(&mut work, args),
         _ => Err(tr!("инструмента {name} нет", "no tool {name}")),
     }
