@@ -5,6 +5,7 @@
 
 mod lang;
 mod manifest;
+mod text;
 
 use mostik_plugin_api::Manifest;
 use mostik_plugin_api::guest::{Plugin, export_plugin};
