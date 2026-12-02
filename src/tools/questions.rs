@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use mostik_plugin_api::{MessageView, ToolArgs};
 
-use super::discussions::{Discussion, clustered, expand};
+use super::discussions::{Discussion, clustered, expand, whole};
 use super::{hits, limit, scope, terms};
 use crate::cues::question;
 use crate::lang::{either, plural, tr};
@@ -72,7 +72,7 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         );
         threads = found
             .iter()
-            .filter(|d| d.all.is_some())
+            .filter(|d| whole(d))
             .filter_map(|d| Some((d.chat.clone(), d.thread?)))
             .collect();
         let unread = found.iter().filter(|d| d.all.is_none()).count();
@@ -101,8 +101,8 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     }
     match (groups.is_empty(), next) {
         (true, Some(at)) => notes.push(tr!(
-            "Раньше есть ещё: повторите с until={}.",
-            "There is more before: repeat with until={}.",
+            "Раньше есть ещё: повторите с until={} (ответы, написанные позже этой точки, тогда не будут видны).",
+            "There is more before: repeat with until={} (answers written after that point are not seen then).",
             work.now.exact(at)
         )),
         (false, _) if all > limit => notes.push(tr!(
@@ -322,7 +322,7 @@ mod tests {
             .split("until=")
             .nth(1)
             .unwrap()
-            .split(". ")
+            .split(" ")
             .next()
             .unwrap()
             .to_owned();

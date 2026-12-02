@@ -102,17 +102,16 @@ fn rank(list: &mut [Discussion]) {
 /// Discussions of a chat whose messages read overlap are one: two hits far apart may be bridged by what
 /// was said between them.
 pub fn merge_overlaps(list: Vec<Discussion>) -> Vec<Discussion> {
-    let mut out: Vec<Discussion> = Vec::new();
-    for d in list {
-        let span = |d: &Discussion| d.all.as_ref().and_then(|a| Some((a.first()?.ts, a.last()?.ts)));
-        let overlaps = |o: &&mut Discussion| {
-            o.chat == d.chat
-                && o.thread.is_none()
-                && d.thread.is_none()
-                && matches!((span(o), span(&d)), (Some((a, b)), Some((c, e))) if a <= e && c <= b)
-        };
-        match out.iter_mut().find(overlaps) {
-            Some(o) => {
+    let span = |d: &Discussion| d.all.as_ref().and_then(|a| Some((a.first()?.ts, a.last()?.ts)));
+    let (mut talks, mut out): (Vec<Discussion>, Vec<Discussion>) =
+        list.into_iter().partition(|d| d.thread.is_none() && span(d).is_some());
+    // In order of their chats and starts, each joins the one before it that it overlaps: so do all
+    // that overlap one another, whatever their order was.
+    talks.sort_by_key(|d| (d.chat.clone(), span(d)));
+    let mut merged_talks: Vec<Discussion> = Vec::new();
+    for d in talks {
+        match merged_talks.last_mut() {
+            Some(o) if o.chat == d.chat && span(&d).zip(span(o)).is_some_and(|((start, _), (_, end))| start <= end) => {
                 o.bits |= d.bits;
                 o.terms.extend(d.terms);
                 o.more |= d.more;
@@ -121,10 +120,16 @@ pub fn merge_overlaps(list: Vec<Discussion>) -> Vec<Discussion> {
                 o.hits.extend(d.hits);
                 o.hits.sort_by_key(|h| h.m.ts);
             }
-            None => out.push(d),
+            _ => merged_talks.push(d),
         }
     }
+    out.extend(merged_talks);
     out
+}
+
+/// Whether all of it was read: a thread with no more replies before those read.
+pub fn whole(d: &Discussion) -> bool {
+    d.all.is_some() && !d.more
 }
 
 /// Reads the first discussions of `list` around what was found in them, while the call has requests.
