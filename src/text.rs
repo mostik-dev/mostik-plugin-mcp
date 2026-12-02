@@ -466,9 +466,14 @@ impl<'g> Matcher<'g> {
 /// what people wrote cannot pass for a line, a quote, a mark or a ref of the answer, nor for a link
 /// Mostik makes: lines are joined with ` / `, runs of spaces are one, the signs are made plain.
 pub fn one_line(s: &str, cut: usize) -> String {
+    cut_line(s, cut).0
+}
+
+/// [`one_line`], and how many characters of `s` it left out when it cut it.
+pub fn cut_line(s: &str, cut: usize) -> (String, Option<usize>) {
     let mut out = String::new();
-    let (mut n, mut gap, mut more) = (0, "", false);
-    for c in s.chars() {
+    let (mut n, mut gap, mut left) = (0, "", None);
+    for (i, c) in s.chars().enumerate() {
         if c == '\n' {
             gap = " / ";
         } else if c.is_whitespace() {
@@ -476,29 +481,23 @@ pub fn one_line(s: &str, cut: usize) -> String {
                 gap = " ";
             }
         } else {
-            if n >= cut {
-                more = true;
+            let gap_len = if out.is_empty() { 0 } else { gap.chars().count() };
+            if n + gap_len + 1 > cut {
+                left = Some(s.chars().count() - i);
                 break;
             }
-            if !out.is_empty() && !gap.is_empty() {
+            if gap_len > 0 {
                 out.push_str(gap);
-                n += gap.chars().count();
             }
+            n += gap_len + 1;
             gap = "";
             out.push(plain_sign(c));
-            n += 1;
         }
     }
-    if n > cut {
-        let at = out.char_indices().nth(cut).map_or(out.len(), |(at, _)| at);
-        out.truncate(at);
-        more = true;
-    }
-    if more {
-        out.truncate(out.trim_end().len());
+    if left.is_some() {
         out.push('…');
     }
-    without_refs(&out)
+    (without_refs(&out), left)
 }
 
 /// A sign answers have of their own as a plain one.

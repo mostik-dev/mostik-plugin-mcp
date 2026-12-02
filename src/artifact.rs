@@ -2,7 +2,7 @@
 
 use mostik_plugin_api::MessageView;
 
-use crate::text::fold;
+use crate::text::{fold, word_char};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
@@ -33,20 +33,35 @@ pub fn artifact(s: &str) -> Artifact {
         .split_once('/')
         .is_some_and(|(host, _)| host.contains('.') && !host.contains(' '));
     let is_page = s.contains("://") || host_first || fold(s).starts_with("www.");
+    if is_page {
+        return page_or_ticket(s);
+    }
     // A file's name may look like a key: `report-2026.pdf`.
-    if !is_page && named_file(s) {
+    if named_file(s) {
         return file(s);
     }
-    if let Some(key) = tickets(s).into_iter().next() {
-        return Artifact {
-            id: format!("ticket:{key}"),
-            shown: key,
-        };
+    match tickets(s).into_iter().next() {
+        Some(key) => ticket(key),
+        None => file(s),
     }
-    if is_page {
-        return page(s);
+}
+
+fn ticket(key: String) -> Artifact {
+    Artifact {
+        id: format!("ticket:{key}"),
+        shown: key,
     }
-    file(s)
+}
+
+/// A page, or the ticket a tracker's page ends in: `https://tracker.ya.ru/PAY-12`. A key inside a path
+/// (`/TEAM-2026/page`) is a part of the page's address.
+fn page_or_ticket(s: &str) -> Artifact {
+    let address = s.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+    let last = address.rsplit('/').next().unwrap_or_default();
+    match tickets(last).into_iter().next() {
+        Some(key) if fold(&key) == fold(last) && address.contains('/') => ticket(key),
+        _ => page(s),
+    }
 }
 
 /// Whether `s` is a file's name by its extension: a dot and one to five letters and digits, a letter among them.
@@ -122,24 +137,25 @@ fn tickets(s: &str) -> Vec<String> {
     out
 }
 
-/// What a word of a message points at: tickets written in capitals or in an address, or a page.
+/// What a word of a message points at: tickets written in capitals, or a page (a tracker's one is its
+/// ticket).
 fn pointed(word: &str) -> Vec<Artifact> {
-    let word = word.trim_matches([
-        '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
-    ]);
-    let is_page = word.contains("://") || bare_page(word);
-    let keys: Vec<Artifact> = tickets(word)
-        .into_iter()
-        .filter(|key| is_page || word.contains(key.as_str()))
-        .map(|key| Artifact {
-            id: format!("ticket:{key}"),
-            shown: key,
-        })
-        .collect();
-    match keys.is_empty() && is_page {
-        true => vec![page(word)],
-        false => keys,
+    let word = bare_word(word);
+    if word.contains("://") || bare_page(word) {
+        return vec![page_or_ticket(word)];
     }
+    tickets(word)
+        .into_iter()
+        .filter(|key| word.contains(key.as_str()))
+        .map(ticket)
+        .collect()
+}
+
+/// A word without the signs of the sentence around it.
+fn bare_word(word: &str) -> &str {
+    word.trim_matches([
+        '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
+    ])
 }
 
 /// An address without its scheme: `www.` and a host, or a host whose last part is of letters, and a path.
@@ -148,6 +164,14 @@ fn bare_page(word: &str) -> bool {
     let top = host.rsplit_once('.').map_or("", |(_, top)| top);
     let named = top.chars().count() >= 2 && top.chars().all(char::is_alphabetic);
     named && (!path.is_empty() || fold(host).starts_with("www."))
+}
+
+/// Whether `text` names `name` as a whole: `a.txt` is not in `data.txt`.
+fn named_in(text: &str, name: &str) -> bool {
+    !name.is_empty()
+        && text
+            .match_indices(name)
+            .any(|(at, _)| !text[..at].ends_with(word_char) && !text[at + name.len()..].starts_with(word_char))
 }
 
 /// The texts of a message that are written in it: its own, its quote's and forwards'.
@@ -162,17 +186,20 @@ impl Artifact {
             return Points::Exactly;
         }
         if let Some(key) = self.id.strip_prefix("ticket:") {
-            // A key counts however it is written: it is known for one.
-            let has = texts(m)
-                .flat_map(str::split_whitespace)
-                .any(|w| tickets(w).iter().any(|k| k == key));
+            // A key counts however it is written, but not inside a page's path: there it is the page's.
+            let has = texts(m).flat_map(str::split_whitespace).any(|w| {
+                let w = bare_word(w);
+                match w.contains("://") || bare_page(w) {
+                    true => page_or_ticket(w).id == self.id,
+                    false => tickets(w).iter().any(|k| k == key),
+                }
+            });
             return if has { Points::Exactly } else { Points::No };
         }
         if let Some(name) = self.id.strip_prefix("file:") {
-            return if texts(m).any(|t| fold(t).contains(name)) {
-                Points::Exactly
-            } else {
-                Points::No
+            return match texts(m).any(|t| named_in(&fold(t), name)) {
+                true => Points::Exactly,
+                false => Points::No,
             };
         }
         let mut near = Points::No;
@@ -205,11 +232,8 @@ impl Artifact {
         let Some(page) = self.id.strip_prefix("url:") else {
             return vec![self.shown.clone()];
         };
-        let last = page
-            .split(['/', '?', '&', '='])
-            .skip(1)
-            .filter(|p| p.chars().count() > 2)
-            .last();
+        let path = page.split('?').next().unwrap_or_default();
+        let last = path.split('/').skip(1).filter(|p| p.chars().count() > 2).last();
         last.map(str::to_owned).into_iter().chain([page.to_owned()]).collect()
     }
 }
@@ -279,6 +303,14 @@ mod tests {
             ["api", "wiki.ru/pay/api"]
         );
         assert_eq!(artifact("https://wiki.ru").queries(), ["wiki.ru"]);
+        assert_eq!(
+            artifact("https://wiki.ru/pay/api?page=2").queries(),
+            ["api", "wiki.ru/pay/api?page=2"]
+        );
+        assert_eq!(
+            artifact("https://wiki.ru/TEAM-2026/plan").id,
+            "url:wiki.ru/team-2026/plan"
+        );
         assert_eq!(artifact("Макет v2.fig").id, "file:макет v2.fig");
         assert_eq!(artifact("report-2026.pdf").id, "file:report-2026.pdf");
         assert_eq!(artifact("PAY-12.").id, "ticket:PAY-12");
@@ -317,6 +349,13 @@ mod tests {
         assert_eq!(is("report-2026.pdf", &report), Points::Exactly);
         assert_eq!(is("PAY-12", &of("PAY-123 отменяем, pay-12a тоже")), Points::No);
         assert_eq!(is("схема.png", &of("смотри Схема.PNG в облаке")), Points::Exactly);
+        assert_eq!(is("a.txt", &of("смотри data.txt")), Points::No);
+        assert_eq!(is("a.txt", &of("смотри a.txt.")), Points::Exactly);
+        assert_eq!(
+            is("https://wiki.ru/TEAM-2026/plan", &of("см. wiki.ru/team-2026/plan")),
+            Points::Exactly
+        );
+        assert_eq!(is("TEAM-2026", &of("см. https://wiki.ru/TEAM-2026/plan")), Points::No);
         let page = "https://wiki.ru/refund";
         assert_eq!(is(page, &of("см. wiki.ru/refund.")), Points::Exactly);
         assert_eq!(
