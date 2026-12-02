@@ -154,9 +154,7 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
             .rev()
             .find(|(_, c)| !c.is_ascii_alphanumeric())
             .map_or(0, |(i, c)| i + c.len_utf8());
-        let end = rest[at + 3..]
-            .find(|c: char| "()[]<>\"'`*,|«»".contains(c))
-            .map_or(rest.len(), |i| at + 3 + i);
+        let end = at + 3 + address_len(&rest[at + 3..]);
         keys(&rest[..start], &mut out);
         let address = bare_word(&rest[start..end]);
         if address.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
@@ -172,11 +170,40 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
     out
 }
 
-/// A word without the signs of the sentence and the markup around it.
+/// How long the address after `://` is: up to a sign that is not of an address, or a bracket that
+/// closes one opened before it.
+fn address_len(s: &str) -> usize {
+    let (mut round, mut square) = (0usize, 0usize);
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => round += 1,
+            '[' => square += 1,
+            ')' if round == 0 => return i,
+            ']' if square == 0 => return i,
+            ')' => round -= 1,
+            ']' => square -= 1,
+            '<' | '>' | '"' | '\'' | '`' | '«' | '»' | '|' => return i,
+            '*' if s[i..].starts_with("**") => return i,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// A word without the signs of the sentence around it, and without markup that wraps it on both sides.
 fn bare_word(word: &str) -> &str {
-    word.trim_matches([
-        '*', '`', '_', '~', '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
-    ])
+    const SENTENCE: [char; 15] = [
+        '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
+    ];
+    let mut w = word.trim_matches(SENTENCE);
+    let marks = |s: &str| s.chars().take_while(|c| "*`_~".contains(*c)).count();
+    let pair = marks(w)
+        .min(marks(&w.chars().rev().collect::<String>()))
+        .min(w.len() / 2);
+    if pair > 0 {
+        w = w[pair..w.len() - pair].trim_matches(SENTENCE);
+    }
+    w
 }
 
 /// An address without its scheme: `www.` and a host, or a host whose last part is of letters, and a path.
