@@ -870,12 +870,14 @@ pub fn episode(list: &[MessageView], from: u64, to: u64, side: usize) -> Vec<Mes
     };
     let last = list.iter().rposition(inside).unwrap_or(first);
     let (mut lo, mut hi) = (first, last);
-    while lo > 0 && (list[lo].ts - list[lo - 1].ts <= EPISODE_GAP || first - lo < side) {
+    while lo > 0 && list[lo].ts - list[lo - 1].ts <= EPISODE_GAP {
         lo -= 1;
     }
-    while hi + 1 < list.len() && (list[hi + 1].ts - list[hi].ts <= EPISODE_GAP || hi - last < side) {
+    while hi + 1 < list.len() && list[hi + 1].ts - list[hi].ts <= EPISODE_GAP {
         hi += 1;
     }
+    // Those beside it whatever the pause, and no talk they begin.
+    let (lo, hi) = (lo.saturating_sub(side), (hi + side).min(list.len() - 1));
     list[lo..=hi].to_vec()
 }
 
