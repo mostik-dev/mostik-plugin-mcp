@@ -163,7 +163,9 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
             .take_while(|c| "*_~`".contains(*c))
             .collect();
         // The scanner may have stopped inside the closing signs: those that the rest of the word completes.
-        let (raw, tail) = (&rest[start..end], &rest[end..]);
+        // The end of a sentence after the closing signs is not of the address.
+        let raw = rest[start..end].trim_end_matches(['.', ',', ';', '!', ':', '?']);
+        let tail = &rest[start + raw.len()..];
         let closing = (1..=opening.len())
             .rev()
             .find(|&k| raw.ends_with(&opening[..k]) && tail.starts_with(&opening[k..]));
