@@ -137,24 +137,45 @@ fn tickets(s: &str) -> Vec<String> {
     out
 }
 
-/// What a word of a message points at: tickets written in capitals, or a page (a tracker's one is its
-/// ticket).
-fn pointed(word: &str) -> Vec<Artifact> {
-    let word = bare_word(word);
-    if word.contains("://") || bare_page(word) {
-        return vec![page_or_ticket(word)];
+/// What a word of a message points at: the pages in it (a tracker's page is its ticket), tickets written
+/// beside them, in capitals unless `any_case`, or the word as a page without its scheme.
+fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
+    let mut out = Vec::new();
+    let keys = |s: &str, out: &mut Vec<Artifact>| {
+        let found = tickets(s)
+            .into_iter()
+            .filter(|key| any_case || s.contains(key.as_str()));
+        out.extend(found.map(ticket));
+    };
+    let mut rest = word;
+    while let Some(at) = rest.find("://") {
+        let start = rest[..at]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_alphanumeric())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let end = rest[at + 3..]
+            .find(|c: char| "()[]<>\"'`*,|«»".contains(c))
+            .map_or(rest.len(), |i| at + 3 + i);
+        keys(&rest[..start], &mut out);
+        let address = bare_word(&rest[start..end]);
+        if address.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
+            out.push(page_or_ticket(address));
+        }
+        rest = &rest[end..];
     }
-    tickets(word)
-        .into_iter()
-        .filter(|key| word.contains(key.as_str()))
-        .map(ticket)
-        .collect()
+    let rest = bare_word(rest);
+    match bare_page(rest) {
+        true => out.push(page_or_ticket(rest)),
+        false => keys(rest, &mut out),
+    }
+    out
 }
 
-/// A word without the signs of the sentence around it.
+/// A word without the signs of the sentence and the markup around it.
 fn bare_word(word: &str) -> &str {
     word.trim_matches([
-        '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
+        '*', '`', '_', '~', '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
     ])
 }
 
@@ -185,15 +206,12 @@ impl Artifact {
         if m.files.iter().any(|f| file(f).id == self.id) {
             return Points::Exactly;
         }
-        if let Some(key) = self.id.strip_prefix("ticket:") {
+        if self.id.starts_with("ticket:") {
             // A key counts however it is written, but not inside a page's path: there it is the page's.
-            let has = texts(m).flat_map(str::split_whitespace).any(|w| {
-                let w = bare_word(w);
-                match w.contains("://") || bare_page(w) {
-                    true => page_or_ticket(w).id == self.id,
-                    false => tickets(w).iter().any(|k| k == key),
-                }
-            });
+            let has = texts(m)
+                .flat_map(str::split_whitespace)
+                .flat_map(|w| pointed(w, true))
+                .any(|a| a.id == self.id);
             return if has { Points::Exactly } else { Points::No };
         }
         if let Some(name) = self.id.strip_prefix("file:") {
@@ -203,7 +221,7 @@ impl Artifact {
             };
         }
         let mut near = Points::No;
-        for a in texts(m).flat_map(str::split_whitespace).flat_map(pointed) {
+        for a in texts(m).flat_map(str::split_whitespace).flat_map(|w| pointed(w, false)) {
             match self.near(&a) {
                 Points::Exactly => return Points::Exactly,
                 Points::Near => near = Points::Near,
@@ -243,7 +261,7 @@ pub fn artifacts(m: &MessageView) -> Vec<Artifact> {
     let mut out: Vec<Artifact> = Vec::new();
     let found = texts(m)
         .flat_map(str::split_whitespace)
-        .flat_map(pointed)
+        .flat_map(|w| pointed(w, false))
         .chain(m.files.iter().map(|f| file(f)));
     for a in found {
         if out.len() == 50 {
@@ -356,6 +374,18 @@ mod tests {
             Points::Exactly
         );
         assert_eq!(is("TEAM-2026", &of("см. https://wiki.ru/TEAM-2026/plan")), Points::No);
+        for text in [
+            "[PAY-12](https://wiki.ru/spec)",
+            "PAY-12,https://wiki.ru/spec",
+            "**https://tracker.ya.ru/PAY-12**",
+        ] {
+            assert_eq!(is("PAY-12", &of(text)), Points::Exactly, "{text}");
+            assert!(artifacts(&of(text)).iter().any(|a| a.id == "ticket:PAY-12"), "{text}");
+        }
+        assert_eq!(
+            is("https://wiki.ru/spec", &of("[PAY-12](https://wiki.ru/spec)")),
+            Points::Exactly
+        );
         let page = "https://wiki.ru/refund";
         assert_eq!(is(page, &of("см. wiki.ru/refund.")), Points::Exactly);
         assert_eq!(
