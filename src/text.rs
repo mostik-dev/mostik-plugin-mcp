@@ -53,20 +53,22 @@ fn stem_english(word: &str) -> String {
     } else if w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") && w.len() > 3 {
         w.pop();
     }
+    let mut cut = false;
     for ending in ["ing", "ed"] {
         let rest = w.len().saturating_sub(ending.len());
         if w.ends_with(ending) && rest >= 3 && vowel(&w[..rest]) {
             w.truncate(rest);
-            // A letter doubled before the ending: stopped, stopping.
+            // A consonant doubled before the ending: stopped, stopping; not agreed, seeing.
             let b = w.as_bytes();
-            if b[rest - 1] == b[rest - 2] && !b"lsz".contains(&b[rest - 1]) {
+            if b[rest - 1] == b[rest - 2] && !b"aeiouylsz".contains(&b[rest - 1]) {
                 w.pop();
             }
+            cut = true;
             break;
         }
     }
-    // Time and times, cache and caching are one word.
-    if w.ends_with('e') && w.len() > 3 {
+    // Time and times, cache and caching are one word: an `e` before the ending is gone with it.
+    if !cut && w.ends_with('e') && w.len() > 3 {
         w.pop();
     }
     w
@@ -320,19 +322,19 @@ pub fn groups_text(groups: &[Group]) -> String {
         .join(either(" И ", " AND "))
 }
 
-/// How many characters of texts one call looks through, and how many words it stems: a call has three
-/// seconds in an interpreter, and chats hold pasted logs.
-const MAX_CHARS: usize = 600_000;
+/// How many bytes of texts one call looks through, and how many words it stems: a call has three seconds
+/// in an interpreter, and chats hold pasted logs.
+const MAX_BYTES: usize = 1_000_000;
 const MAX_STEMMED: usize = 6_000;
-/// How much of each text is looked at once there is no more time for all of it.
-const AT_LEAST: usize = 500;
+/// How much of each text, in bytes, is looked at once there is no more time for all of it.
+const AT_LEAST: usize = 1000;
 
 /// Groups looked for in many messages: a word is stemmed only when it may be a form of a term, and once.
 pub struct Matcher<'g> {
     groups: &'g [Group],
     /// The stems of all terms, sorted, each once.
     stems: Vec<&'g str>,
-    chars: Cell<usize>,
+    bytes: Cell<usize>,
     stemmed: Cell<usize>,
     known: RefCell<BTreeMap<String, Vec<usize>>>,
 }
@@ -350,7 +352,7 @@ impl<'g> Matcher<'g> {
         Matcher {
             groups,
             stems,
-            chars: Cell::new(MAX_CHARS),
+            bytes: Cell::new(MAX_BYTES),
             stemmed: Cell::new(MAX_STEMMED),
             known: RefCell::default(),
         }
@@ -358,7 +360,7 @@ impl<'g> Matcher<'g> {
 
     /// What to say when not all of the texts were looked through.
     pub fn note(&self) -> String {
-        match self.chars.get() == 0 || self.stemmed.get() == 0 {
+        match self.bytes.get() == 0 || self.stemmed.get() == 0 {
             true => either(
                 "Длинных текстов слишком много: разобраны не целиком, групп могло совпасть больше.",
                 "Too many long texts: they were not looked through whole, more groups may match.",
@@ -368,15 +370,23 @@ impl<'g> Matcher<'g> {
         }
     }
 
-    /// As much of `s` as there is time for.
+    /// As much of `s` as there is time for, ending at a word's end.
     fn some<'s>(&self, s: &'s str) -> &'s str {
-        let left = self.chars.get();
+        let left = self.bytes.get();
         if s.len() <= left {
-            self.chars.set(left - s.len());
+            self.bytes.set(left - s.len());
             return s;
         }
-        self.chars.set(0);
-        s.char_indices().nth(left.max(AT_LEAST)).map_or(s, |(at, _)| &s[..at])
+        self.bytes.set(0);
+        let mut at = left.max(AT_LEAST).min(s.len());
+        while !s.is_char_boundary(at) {
+            at -= 1;
+        }
+        // Not inside a word: a part of one is another word.
+        if s[at..].starts_with(word_char) {
+            at = s[..at].rfind(|c: char| !word_char(c)).unwrap_or(0);
+        }
+        &s[..at]
     }
 
     /// The groups `m` has, as bits, and the terms of them: in its text, file names, quote and forwards.
@@ -592,6 +602,9 @@ mod tests {
             ("times", "time"),
             ("cache", "caching"),
             ("class", "classes"),
+            ("agree", "agreed"),
+            ("see", "seeing"),
+            ("create", "created"),
         ] {
             assert_eq!(stem(a), stem(b), "{a} {b}");
         }
@@ -647,6 +660,9 @@ mod tests {
         // How a text starts is looked at all the same.
         assert_eq!(matcher.matches(&of(format!("срок {}", "слово ".repeat(9000)))).0, 2);
         assert_eq!(matcher.matches(&of(format!("{}срок", "слово ".repeat(9000)))).0, 0);
+        // Nor is a word cut into another.
+        let cut = format!("{}срокировка", " ".repeat(AT_LEAST - "срок".len()));
+        assert_eq!(matcher.matches(&of(cut)).0, 0);
         // Words that only start as a stem, all different.
         let words: String = (0..MAX_STEMMED + 10)
             .map(|i| format!("возврат{} ", base26(i)))
