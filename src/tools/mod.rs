@@ -327,6 +327,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn both_languages_give_the_same_refs_and_numbers() {
+        let refs = |s: &str| -> Vec<String> {
+            let found = s
+                .split('[')
+                .skip(1)
+                .filter_map(|r| r.split_once(']').map(|(r, _)| r.to_owned()));
+            found.filter(|r| r.contains(':')).collect()
+        };
+        let digits = |s: &str| -> Vec<String> {
+            s.split(|c: char| !c.is_ascii_digit())
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        for (name, v) in [
+            ("search_messages", json!({"query": "возврат"})),
+            ("find_discussions", json!({"terms": ["возврат|refund", "срок"]})),
+            ("statement_history", json!({"terms": ["возврат"]})),
+            ("open_questions", json!({"terms": ["возврат"]})),
+            ("waiting_for_me", json!({})),
+        ] {
+            let [ru, en] = Lang::ALL.map(|l| call(&mut team(), l, name, v.clone()).unwrap());
+            assert!(!refs(&ru).is_empty() || name == "waiting_for_me", "{name}: {ru}");
+            assert_eq!(refs(&ru), refs(&en), "{name}");
+            // Dates are written in two ways: their numbers are the same, in another order.
+            let sorted = |mut d: Vec<String>| {
+                d.sort();
+                d
+            };
+            assert_eq!(sorted(digits(&ru)), sorted(digits(&en)), "{name}\n{ru}\n{en}");
+        }
+    }
+
+    #[test]
     fn a_scope_is_checked() {
         let mut host = team();
         let told = |v| call(&mut team(), Lang::En, "search_messages", v).unwrap_err();
