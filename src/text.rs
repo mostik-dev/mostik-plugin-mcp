@@ -119,13 +119,7 @@ fn stem_russian(word: &str) -> String {
             let n = e.chars().count();
             n <= end.saturating_sub(rv) && w[end - n..end].iter().copied().eq(e.chars())
         };
-        let longest = |list: &[&str]| {
-            list.iter()
-                .copied()
-                .filter(|e| ends(&e))
-                .map(|e| e.chars().count())
-                .max()
-        };
+        let longest = |list: &[&str]| list.iter().filter(|e| ends(e)).map(|e| e.chars().count()).max();
         match (longest(after_a), longest(any)) {
             (Some(a), b) if b.is_none_or(|b| a > b) => {
                 let at = end - a;
@@ -160,9 +154,9 @@ fn stem_russian(word: &str) -> String {
     if let Some(at) = among(end, &[], &["ейш", "ейше"]) {
         end = at;
     }
-    if end >= rv + 2 && w[end - 1] == 'н' && w[end - 2] == 'н' {
-        end -= 1;
-    } else if end > rv && w[end - 1] == 'ь' {
+    // Undoubled нн, or a soft sign gone.
+    let double_n = end >= rv + 2 && w[end - 1] == 'н' && w[end - 2] == 'н';
+    if double_n || end > rv && w[end - 1] == 'ь' {
         end -= 1;
     }
     w[..end].iter().collect()
