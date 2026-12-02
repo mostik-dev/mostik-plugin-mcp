@@ -168,7 +168,7 @@ fn tidy(text: &str) -> Result<String, String> {
         }
         let line = match code {
             true => line.trim_end().replace('\t', "    "),
-            false => line.split_whitespace().collect::<Vec<_>>().join(" "),
+            false => prose(line),
         };
         let after_fence = !code && out.last().is_some_and(|l| l == "```");
         if line.is_empty() && (out.last().is_some_and(String::is_empty) || after_fence) {
@@ -180,6 +180,33 @@ fn tidy(text: &str) -> Result<String, String> {
         return Err(bad());
     }
     Ok(out.join("\n").trim().to_owned())
+}
+
+/// A line outside code blocks with one space between words, but inline code (`a  b`) as it is: Mostik
+/// shows its spaces.
+fn prose(line: &str) -> String {
+    let parts: Vec<&str> = line.split('`').collect();
+    let n = parts.len();
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push('`');
+        }
+        // An odd backtick at the end opens nothing.
+        let inside = i % 2 == 1 && !(n.is_multiple_of(2) && i == n - 1);
+        if inside {
+            out.push_str(part);
+            continue;
+        }
+        if i > 0 && part.starts_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        out.push_str(&part.split_whitespace().collect::<Vec<_>>().join(" "));
+        if i + 1 < n && part.ends_with(char::is_whitespace) && !part.trim().is_empty() {
+            out.push(' ');
+        }
+    }
+    out.trim().to_owned()
 }
 
 #[cfg(test)]
@@ -199,6 +226,8 @@ mod tests {
         );
         assert_eq!(tidy("One\n\n\n\nTwo"), "One\n\nTwo");
         assert_eq!(tidy("```\na\n\n\nb\n```"), "```\na\n\nb\n```");
+        assert_eq!(tidy("  run  `printf 'a  b'`  now  `x` "), "run `printf 'a  b'` now `x`");
+        assert_eq!(tidy("a  `b  c"), "a `b c");
         for bad in [
             "So:\n```cargo build```\nok",
             "```ls\n```",
