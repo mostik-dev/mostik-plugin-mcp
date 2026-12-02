@@ -5,6 +5,7 @@
 
 mod lang;
 mod manifest;
+mod refs;
 mod text;
 mod time;
 
