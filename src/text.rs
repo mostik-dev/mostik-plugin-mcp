@@ -53,7 +53,6 @@ fn stem_english(word: &str) -> String {
     } else if w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") && w.len() > 3 {
         w.pop();
     }
-    let mut cut = false;
     for ending in ["ing", "ed"] {
         let rest = w.len().saturating_sub(ending.len());
         if w.ends_with(ending) && rest >= 3 && vowel(&w[..rest]) {
@@ -63,12 +62,11 @@ fn stem_english(word: &str) -> String {
             if b[rest - 1] == b[rest - 2] && !b"aeiouylsz".contains(&b[rest - 1]) {
                 w.pop();
             }
-            cut = true;
             break;
         }
     }
-    // Time and times, cache and caching are one word: an `e` before the ending is gone with it.
-    if !cut && w.ends_with('e') && w.len() > 3 {
+    // Time, timed and timing, agree, agreed and agreeing are one word.
+    while w.ends_with('e') && w.len() > 3 {
         w.pop();
     }
     w
@@ -603,8 +601,12 @@ mod tests {
             ("cache", "caching"),
             ("class", "classes"),
             ("agree", "agreed"),
+            ("agreeing", "agreed"),
+            ("free", "freeing"),
+            ("freed", "free"),
             ("see", "seeing"),
             ("create", "created"),
+            ("timing", "timed"),
         ] {
             assert_eq!(stem(a), stem(b), "{a} {b}");
         }
