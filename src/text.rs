@@ -18,16 +18,40 @@ pub fn fold(s: &str) -> String {
     out
 }
 
+/// Pages of messages go through here: the letters they are written in take the short way, the tables of
+/// Unicode are slow in an interpreter.
 fn push_folded(out: &mut String, c: char) {
     match c {
-        'ё' | 'Ё' => out.push('е'),
         c if c.is_ascii() => out.push(c.to_ascii_lowercase()),
+        'а'..='я' => out.push(c),
+        'А'..='Я' => out.push(char::from_u32(c as u32 + 32).unwrap_or(c)),
+        'ё' | 'Ё' => out.push('е'),
         c => out.extend(c.to_lowercase()),
     }
 }
 
 pub fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    match c {
+        c if c.is_ascii() => c.is_ascii_alphanumeric() || c == '_',
+        'а'..='я' | 'А'..='Я' | 'ё' | 'Ё' => true,
+        c => c.is_alphanumeric(),
+    }
+}
+
+fn upper(c: char) -> bool {
+    match c {
+        'A'..='Z' | 'А'..='Я' | 'Ё' => true,
+        c if c.is_ascii() || ('а'..='я').contains(&c) || c == 'ё' => false,
+        c => c.is_uppercase(),
+    }
+}
+
+fn lower(c: char) -> bool {
+    match c {
+        'a'..='z' | 'а'..='я' | 'ё' => true,
+        c if c.is_ascii() || ('А'..='Я').contains(&c) || c == 'Ё' => false,
+        c => c.is_lowercase(),
+    }
 }
 
 /// The stem of a folded word: Russian by Snowball, English by its plainest endings. A word of digits,
@@ -184,36 +208,45 @@ impl Words {
         if !self.words.is_empty() {
             self.words.push(((0, 0), (0, 0)));
         }
-        let chars: Vec<char> = s.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if !word_char(chars[i]) {
-                i += 1;
+        self.folded.reserve(s.len());
+        let mut chars = s.chars().peekable();
+        let mut before = ' ';
+        // Where the word and its part start, and its first part.
+        let mut word: Option<(usize, usize, usize)> = None;
+        while let Some(c) = chars.next() {
+            if !word_char(c) {
+                self.end(&mut word);
+                before = c;
                 continue;
             }
-            let (start, parts) = (self.folded.len(), self.parts.len());
-            let mut part = start;
-            while i < chars.len() && word_char(chars[i]) {
-                let c = chars[i];
-                let before = (i > 0).then(|| chars[i - 1]);
-                let next = chars.get(i + 1).copied();
-                let hump = c.is_uppercase()
-                    && before
-                        .is_some_and(|b| b.is_lowercase() || b.is_uppercase() && next.is_some_and(char::is_lowercase));
-                if c == '_' || hump {
-                    self.part(part, self.folded.len());
-                    part = self.folded.len() + usize::from(c == '_');
+            let at = self.folded.len();
+            match &mut word {
+                None => word = Some((at, at + usize::from(c == '_'), self.parts.len())),
+                Some((_, part, _)) => {
+                    let hump = upper(c) && (lower(before) || upper(before) && chars.peek().is_some_and(|&n| lower(n)));
+                    if c == '_' || hump {
+                        let from = *part;
+                        *part = at + usize::from(c == '_');
+                        self.part(from, at);
+                    }
                 }
-                push_folded(&mut self.folded, c);
-                i += 1;
             }
-            let end = self.folded.len();
-            // A word of one part has none.
-            if self.parts.len() > parts || part > start {
-                self.part(part, end);
-            }
-            self.words.push(((start, end), (parts, self.parts.len())));
+            push_folded(&mut self.folded, c);
+            before = c;
         }
+        self.end(&mut word);
+    }
+
+    fn end(&mut self, word: &mut Option<(usize, usize, usize)>) {
+        let Some((start, part, parts)) = word.take() else {
+            return;
+        };
+        let end = self.folded.len();
+        // A word of one part has none.
+        if self.parts.len() > parts || part > start {
+            self.part(part, end);
+        }
+        self.words.push(((start, end), (parts, self.parts.len())));
     }
 
     /// Notes a part of more than one letter.
@@ -316,10 +349,10 @@ pub fn groups_text(groups: &[Group]) -> String {
 
 /// How many bytes of texts one call looks through, and how many words it stems: a call has three seconds
 /// in an interpreter, and chats hold pasted logs.
-const MAX_BYTES: usize = 1_000_000;
+const MAX_BYTES: usize = 500_000;
 const MAX_STEMMED: usize = 6_000;
 /// How much of each text, in bytes, is looked at once there is no more time for all of it.
-const AT_LEAST: usize = 1000;
+const AT_LEAST: usize = 600;
 
 /// Groups looked for in many messages: a word is stemmed only when it may be a form of a term, and once.
 pub struct Matcher<'g> {

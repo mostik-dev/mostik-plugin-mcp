@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mostik_plugin_api::{MessageView, ToolArgs};
 
-use crate::cues::{Cue, cues};
+use crate::cues::Cue;
 use crate::lang::{either, messages, plural, tr};
 use crate::refs::Ref;
 use crate::text::{Words, fold, one_line, person, word_char};
@@ -242,7 +242,13 @@ fn taken_back(work: &Work, m: &MessageView, quote: &str, read: &Read) -> String 
     let mut back: Vec<(bool, &MessageView)> = read
         .messages
         .iter()
-        .filter(|l| l.ts > m.ts && cues(&l.text, 3).iter().any(|c| matches!(c, Cue::Cancelled | Cue::Open)))
+        .filter(|l| {
+            l.ts > m.ts
+                && work
+                    .cues(l, usize::MAX)
+                    .iter()
+                    .any(|c| matches!(c, Cue::Cancelled | Cue::Open))
+        })
         .map(|l| (!stems(&l.text).is_disjoint(&about), l))
         .collect();
     back.sort_by_key(|(shares, l)| std::cmp::Reverse((*shares, l.ts)));

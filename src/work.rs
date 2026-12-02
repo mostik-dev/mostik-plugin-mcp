@@ -1,13 +1,14 @@
 //! One call of a tool: what it reads through Mostik within its share of requests, how it writes messages
 //! into the answer, and what it has to say it did not look at.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mostik_plugin_api::guest::{FilePart, Found, Page};
 use mostik_plugin_api::limits::{MAX_ARGUMENT_ITEMS, MAX_SEARCH_CHATS, MAX_TOOL_TEXT};
 use mostik_plugin_api::{ChatView, MemberView, MessageView};
 
-use crate::cues::cues;
+use crate::cues::{Cue, cues};
 use crate::lang::{and_more, chats, either, messages, tr};
 use crate::refs::{Chats, Ref};
 use crate::text::{cut_line, fold, one_line, person};
@@ -72,11 +73,17 @@ pub fn thread_of(m: &MessageView) -> Option<u64> {
     m.thread.or((m.replies > 0).then_some(m.ts))
 }
 
-/// The messages of all the lists, each once, oldest first.
+/// Whether `m` is the message of `k`, without making a key of it.
+pub fn is(m: &MessageView, k: &Key) -> bool {
+    m.ts == k.2 && m.thread == k.1 && m.chat == k.0
+}
+
+/// The messages of all the lists, each once (as the first list has it), oldest first.
 pub fn merged(lists: impl IntoIterator<Item = Vec<MessageView>>) -> Vec<MessageView> {
-    let mut seen = BTreeSet::new();
-    let mut out: Vec<MessageView> = lists.into_iter().flatten().filter(|m| seen.insert(key(m))).collect();
-    out.sort_by_key(|m| (m.ts, m.thread));
+    let mut out: Vec<MessageView> = lists.into_iter().flatten().collect();
+    // Stable: of the same message, the one of the earlier list stays first.
+    out.sort_by(|a, b| (a.ts, a.thread, &a.chat).cmp(&(b.ts, b.thread, &b.chat)));
+    out.dedup_by(|a, b| a.ts == b.ts && a.thread == b.thread && a.chat == b.chat);
     out
 }
 
@@ -150,6 +157,8 @@ pub struct Work<'a> {
     foreign: usize,
     /// Telemost's notes of calls (a start or an end) in the chats read: what is said on one is not in the chat.
     calls: BTreeSet<(String, u64)>,
+    /// The cues of the messages seen, each looked for once: a message is written and weighed more than once.
+    cued: RefCell<BTreeMap<Key, Vec<Cue>>>,
 }
 
 impl<'a> Work<'a> {
@@ -174,6 +183,7 @@ impl<'a> Work<'a> {
             files: 0,
             foreign: 0,
             calls: BTreeSet::new(),
+            cued: RefCell::default(),
         })
     }
 
@@ -383,6 +393,22 @@ impl<'a> Work<'a> {
         list
     }
 
+    /// The cues of `m`, at most `max`, a question last (see [`cues`]).
+    pub fn cues(&self, m: &MessageView, max: usize) -> Vec<Cue> {
+        let mut cued = self.cued.borrow_mut();
+        let all = cued.entry(key(m)).or_insert_with(|| cues(&m.text, usize::MAX));
+        let mut out: Vec<Cue> = all.iter().copied().filter(|c| *c != Cue::Question).take(max).collect();
+        if out.len() < max && all.contains(&Cue::Question) {
+            out.push(Cue::Question);
+        }
+        out
+    }
+
+    /// Whether `m` asks something.
+    pub fn asks(&self, m: &MessageView) -> bool {
+        self.cues(m, usize::MAX).contains(&Cue::Question)
+    }
+
     /// A message on one line: its ref, time, author and what it says.
     pub fn line(&self, m: &MessageView, cut: usize, with_cues: bool) -> String {
         let mut out = format!(
@@ -392,7 +418,7 @@ impl<'a> Work<'a> {
             person(&m.author),
             self.body(m, cut)
         );
-        let found = if with_cues { cues(&m.text, 2) } else { Vec::new() };
+        let found = if with_cues { self.cues(m, 2) } else { Vec::new() };
         if !found.is_empty() {
             let labels: Vec<&str> = found.iter().map(|c| c.label()).collect();
             out += &format!(" ‹{}?›", labels.join("?, "));
@@ -541,7 +567,7 @@ impl<'a> Work<'a> {
                 shown[i]
             };
             let mut left = room;
-            if let Some(at) = must.and_then(|k| list.iter().position(|m| &key(m) == k)) {
+            if let Some(at) = must.and_then(|k| list.iter().position(|m| is(m, k))) {
                 // It and what is around it have half of the room, the latest the rest.
                 let mut half = room / 2;
                 take(at, &mut half);

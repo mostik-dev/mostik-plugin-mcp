@@ -61,7 +61,8 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         let (hits, left) = hits(work, &scope, &groups, &matcher)?;
         work.keep_for_reads(0);
         let mut found = clustered(hits);
-        expand(work, &mut found, &matcher);
+        let best = found.len().min(READS);
+        expand(work, &mut found[..best], &matcher);
         notes.extend([left, matcher.note()]);
         followed = Some(
             found
@@ -228,14 +229,22 @@ fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool], thread_rea
     let thread = thread_of(m);
     let start: String = m.text.chars().take(30).collect();
     let answers = |r: &MessageView| {
-        let quotes = r.quote.as_ref().is_some_and(|q| {
-            // A part of a message is quoted with … where it is cut.
-            let part = q.text.trim_matches('…');
-            !part.is_empty() && q.author == m.author && (part.starts_with(&start) || m.text.contains(part))
-        });
-        let replies = thread.is_some() && r.thread == thread;
-        let near = thread.is_none() && r.thread.is_none() && r.ts - m.ts <= EPISODE_GAP;
-        r.chat == m.chat && r.author != m.author && (quotes || replies || near) && !r.text.trim().is_empty()
+        if r.chat != m.chat || r.text.trim().is_empty() {
+            return false;
+        }
+        // By place first, which is cheap: a reply of its thread, a message soon after it, or a quote of it.
+        let placed = match thread {
+            Some(_) => r.thread == thread,
+            None => r.thread.is_none() && r.ts - m.ts <= EPISODE_GAP,
+        };
+        let quotes = || {
+            r.quote.as_ref().is_some_and(|q| {
+                // A part of a message is quoted with … where it is cut.
+                let part = q.text.trim_matches('…');
+                !part.is_empty() && q.author == m.author && (part.starts_with(&start) || m.text.contains(part))
+            })
+        };
+        (placed || quotes()) && r.author != m.author
     };
     let mut asked = false;
     for (r, asks) in later.iter().zip(asks).filter(|(r, _)| answers(r)) {

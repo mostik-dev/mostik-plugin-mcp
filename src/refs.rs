@@ -27,6 +27,8 @@ pub const TITLE: usize = 80;
 #[derive(Clone, Default)]
 pub struct Chats {
     list: Vec<(String, ChatView)>,
+    /// Their titles folded, as written and as answers show them: what a title an agent gives is told by.
+    titles: std::cell::OnceCell<Vec<(String, String)>>,
 }
 
 impl Chats {
@@ -45,7 +47,10 @@ impl Chats {
             .filter(|c| keep(c))
             .map(|c| (alias(&c.id), c.clone()))
             .collect();
-        Chats { list }
+        Chats {
+            list,
+            titles: Default::default(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -148,6 +153,7 @@ impl Chats {
         found.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
         Chats {
             list: found.into_iter().map(|(_, c)| c.clone()).collect(),
+            titles: Default::default(),
         }
     }
 
@@ -200,10 +206,11 @@ impl Chats {
             }
         }
         let as_shown = |s: &str| fold(&one_line(s, usize::MAX));
-        let titles: Vec<(String, String)> = self
-            .views()
-            .map(|c| (fold(c.title.trim()), as_shown(c.title.trim())))
-            .collect();
+        let titles = self.titles.get_or_init(|| {
+            self.views()
+                .map(|c| (fold(c.title.trim()), as_shown(c.title.trim())))
+                .collect()
+        });
         let found = |is: &dyn Fn(usize, &str) -> bool| -> Vec<usize> {
             forms
                 .iter()

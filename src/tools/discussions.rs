@@ -7,11 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use mostik_plugin_api::{MessageView, ToolArgs};
 
 use super::{Hit, hits, limit, scope, terms};
-use crate::cues::{cues, question};
 use crate::lang::{and_more, either, messages, tr};
 use crate::refs::Ref;
 use crate::text::{Group, Matcher, groups_text, person};
-use crate::work::{EPISODE_GAP, MAX_ANSWER, PAGE, Scope, Show, Work, episode, key, merged, thread_of};
+use crate::work::{EPISODE_GAP, MAX_ANSWER, PAGE, Scope, Show, Work, episode, is, key, merged, thread_of};
 
 /// Requests kept from the searches for reading the discussions found.
 const READS: usize = 4;
@@ -71,7 +70,8 @@ impl Discussion {
     }
 
     fn last(&self) -> u64 {
-        self.messages().last().map_or(0, |m| m.ts)
+        let all = self.all.as_ref().and_then(|a| a.last());
+        all.or(self.hits.last().map(|h| &h.m)).map_or(0, |m| m.ts)
     }
 }
 
@@ -180,7 +180,9 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
             part
         }
     };
-    for m in &all {
+    // What was found was matched already.
+    let found: BTreeSet<_> = d.hits.iter().map(|h| key(&h.m)).collect();
+    for m in all.iter().filter(|m| !found.contains(&key(m))) {
         let (bits, terms) = matcher.matches(m);
         d.bits |= bits;
         d.terms.extend(terms);
@@ -198,7 +200,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     work.keep_for_reads(0);
     let mut list = clustered(hits);
     // The best are read: the words of the other groups may be in the replies around.
-    let best = limit.min(list.len());
+    let best = limit.min(list.len()).min(READS);
     expand(work, &mut list[..best], &matcher);
     let mut list = merge_overlaps(list);
     rank(&mut list);
@@ -248,7 +250,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             );
         }
     }
-    out += &who_took_part(work, &list);
+    out += &who_took_part(work, &list[..shown]);
     Ok(work.finish(out, &scope, &[left, matcher.note()]))
 }
 
@@ -286,7 +288,7 @@ fn written(work: &Work, n: usize, d: &Discussion, groups: &[Group]) -> String {
     };
     let found: BTreeSet<_> = d.hits.iter().map(|h| key(&h.m)).collect();
     let mut picked: Vec<usize> = (0..all.len())
-        .filter(|&i| found.contains(&key(all[i])) || i + 1 == all.len() || !cues(&all[i].text, 1).is_empty())
+        .filter(|&i| found.contains(&key(all[i])) || i + 1 == all.len() || !work.cues(all[i], 1).is_empty())
         .collect();
     if picked.len() > MOST {
         // The ends of a discussion say more than its middle.
@@ -339,7 +341,7 @@ fn people<'a>(list: impl Iterator<Item = &'a MessageView>, most: usize) -> Strin
     shown.join(", ") + &and_more(names.len() - shown.len())
 }
 
-/// Who asked and who answered in what was found: whom to ask. No score: who writes most is not who
+/// Who asked and who answered in the discussions shown: whom to ask. No score: who writes most is not who
 /// knows most.
 fn who_took_part(work: &Work, list: &[Discussion]) -> String {
     let mut of: BTreeMap<&str, (usize, usize, u64)> = BTreeMap::new();
@@ -349,7 +351,7 @@ fn who_took_part(work: &Work, list: &[Discussion]) -> String {
         .filter(|m| !m.author.trim().is_empty())
     {
         let (asked, said, last) = of.entry(m.author.trim()).or_default();
-        *if question(&m.text) { asked } else { said } += 1;
+        *if work.asks(m) { asked } else { said } += 1;
         *last = m.ts.max(*last);
     }
     if of.len() < 2 {
@@ -515,7 +517,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         // In a thread, older replies are paged by `before`: the shown one right after those left out.
         let next = list
             .iter()
-            .find(|m| m.ts > last.ts && !off.iter().any(|o| key(o) == key(m)));
+            .find(|m| m.ts > last.ts && !off.iter().any(|o| is(o, &key(m))));
         notes.push(match (thread, next) {
             (Some(_), Some(next)) => tr!(
                 "Не поместилось: {}. Прочитать: read_discussion ref={} before={}.",

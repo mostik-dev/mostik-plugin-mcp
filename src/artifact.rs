@@ -235,6 +235,22 @@ fn named_in(text: &str, name: &str) -> bool {
             .any(|(at, _)| !text[..at].ends_with(word_char) && !text[at + name.len()..].starts_with(word_char))
 }
 
+/// Whether a word may point at a ticket or a page at all: most words do not, and are not taken apart.
+fn may_point(word: &str) -> bool {
+    let (mut sign, mut dot) = (false, false);
+    for &b in word.as_bytes() {
+        match b {
+            b'-' | b'/' => {
+                sign = true;
+                break;
+            }
+            b'.' => dot = true,
+            _ => {}
+        }
+    }
+    sign || dot && word.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"www."))
+}
+
 /// The texts of a message that are written in it: its own, its quote's and forwards'.
 fn texts(m: &MessageView) -> impl Iterator<Item = &str> {
     std::iter::once(m.text.as_str()).chain(m.quote.iter().chain(&m.forwarded).map(|q| q.text.as_str()))
@@ -243,13 +259,15 @@ fn texts(m: &MessageView) -> impl Iterator<Item = &str> {
 impl Artifact {
     /// Whether `m` points at it, or at something near.
     pub fn is_in(&self, m: &MessageView) -> Points {
-        if m.files.iter().any(|f| file(f).id == self.id) {
+        let named = |name: &str| m.files.iter().any(|f| fold(f.trim()) == name);
+        if self.id.strip_prefix("file:").is_some_and(named) {
             return Points::Exactly;
         }
         if self.id.starts_with("ticket:") {
             // A key counts however it is written, but not inside a page's path: there it is the page's.
             let has = texts(m)
                 .flat_map(str::split_whitespace)
+                .filter(|w| may_point(w))
                 .flat_map(|w| pointed(w, true))
                 .any(|a| a.id == self.id);
             return if has { Points::Exactly } else { Points::No };
@@ -261,7 +279,11 @@ impl Artifact {
             };
         }
         let mut near = Points::No;
-        for a in texts(m).flat_map(str::split_whitespace).flat_map(|w| pointed(w, false)) {
+        for a in texts(m)
+            .flat_map(str::split_whitespace)
+            .filter(|w| may_point(w))
+            .flat_map(|w| pointed(w, false))
+        {
             match self.near(&a) {
                 Points::Exactly => return Points::Exactly,
                 Points::Near => near = Points::Near,
@@ -301,6 +323,7 @@ pub fn artifacts(m: &MessageView) -> Vec<Artifact> {
     let mut out: Vec<Artifact> = Vec::new();
     let found = texts(m)
         .flat_map(str::split_whitespace)
+        .filter(|w| may_point(w))
         .flat_map(|w| pointed(w, false))
         .chain(m.files.iter().map(|f| file(f)));
     for a in found {

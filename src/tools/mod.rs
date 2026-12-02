@@ -15,8 +15,6 @@ mod search;
 mod trace;
 mod wait;
 
-use std::collections::BTreeMap;
-
 use mostik_plugin_api::guest::Answer;
 use mostik_plugin_api::{Heard, MessageView, ToolArgs};
 
@@ -24,7 +22,7 @@ use crate::lang::{chats, either, tr};
 use crate::manifest;
 use crate::text::{Group, Matcher, groups, one_line};
 use crate::time::Now;
-use crate::work::{Host, Key, MAX_ANSWER, MAX_CHATS, Scope, Work, key, merged};
+use crate::work::{Host, MAX_ANSWER, MAX_CHATS, Scope, Work};
 
 /// The most groups of terms, and synonyms in all of them.
 const MAX_GROUPS: usize = 6;
@@ -213,26 +211,33 @@ fn hits(work: &mut Work, scope: &Scope, groups: &[Group], matcher: &Matcher) -> 
         .chain(second.map(|t| (1, t.text.as_str())))
         .collect();
     let (asked, left) = wanted.split_at(wanted.len().min(work.queries_for(&scope.chats).max(1)));
-    let mut by: BTreeMap<Key, u32> = BTreeMap::new();
-    let mut lists = Vec::new();
+    // Each message found once, with the groups it was found for: the server knows more forms of a word
+    // than the stems here.
+    let mut found: Vec<(MessageView, u32)> = Vec::new();
     for (group, query) in asked {
-        let list = work.search(&scope.chats, query);
-        for m in &list {
-            *by.entry(key(m)).or_default() |= 1 << group;
-        }
-        lists.push(list);
+        found.extend(work.search(&scope.chats, query).into_iter().map(|m| (m, 1 << group)));
     }
     if work.all_refused() {
         return Err(work.refusal());
     }
-    let hits = merged(lists)
+    found.sort_by(|(a, _), (b, _)| (a.ts, a.thread, &a.chat).cmp(&(b.ts, b.thread, &b.chat)));
+    found.dedup_by(|(a, bits), (b, kept)| {
+        let same = a.ts == b.ts && a.thread == b.thread && a.chat == b.chat;
+        if same {
+            *kept |= *bits;
+        }
+        same
+    });
+    let hits = found
         .into_iter()
-        .filter(|m| scope.has(m))
-        .map(|m| {
+        .filter(|(m, _)| scope.has(m))
+        .map(|(m, asked)| {
             let (bits, terms) = matcher.matches(&m);
-            // The server knows more forms of a word than the stems here: what it gave has its group.
-            let bits = bits | by.get(&key(&m)).copied().unwrap_or(0);
-            Hit { m, bits, terms }
+            Hit {
+                m,
+                bits: bits | asked,
+                terms,
+            }
         })
         .collect();
     let left: Vec<String> = left.iter().map(|(_, t)| one_line(t, 80)).collect();

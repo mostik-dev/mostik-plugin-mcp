@@ -263,8 +263,8 @@ const ASKING: &[&str] = &[
 ];
 
 /// How much of a text is looked at, in characters: how it starts and how it ends.
-const START: usize = 1400;
-const END: usize = 600;
+const START: usize = 800;
+const END: usize = 400;
 
 /// A folded text by the starts of its words: there are some two hundred words to look for.
 struct Starts {
@@ -303,16 +303,20 @@ impl Starts {
 }
 
 /// How a long text starts and ends; a short one whole.
-fn ends(s: &str) -> String {
+fn ends(s: &str) -> std::borrow::Cow<'_, str> {
+    // No text is longer in characters than in bytes.
+    if s.len() <= START + END {
+        return s.into();
+    }
     let n = s.chars().count();
     if n <= START + END {
-        return s.to_owned();
+        return s.into();
     }
     let head: String = s.chars().take(START).collect();
     let tail: String = s.chars().skip(n - END).collect();
     // The end not from inside a word.
     let tail = tail.find(|c: char| !word_char(c)).map_or("", |at| &tail[at..]);
-    format!("{head}\n{tail}")
+    format!("{head}\n{tail}").into()
 }
 
 /// The cues of `s`, at most `max`, a question last.
@@ -332,15 +336,24 @@ pub fn cues(s: &str, max: usize) -> Vec<Cue> {
 
 /// Whether `s` asks something: a word that ends in `?` (not an address), or words that ask.
 pub fn question(s: &str) -> bool {
-    asks(&Starts::of(s))
+    let s = ends(s);
+    // A sign is seen without folding the text.
+    marked(&s) || {
+        let starts = Starts::of(&s);
+        ASKING.iter().any(|w| starts.has(w))
+    }
 }
 
 fn asks(starts: &Starts) -> bool {
-    let marked = starts.folded.split_whitespace().any(|w| {
-        let end = w.trim_end_matches([')', '»', '"', '\'', '*', '_', '.', ',', '!', '…']);
-        end.ends_with('?') && !w.contains("://")
-    });
-    marked || ASKING.iter().any(|w| starts.has(w))
+    marked(&starts.folded) || ASKING.iter().any(|w| starts.has(w))
+}
+
+fn marked(s: &str) -> bool {
+    s.contains('?')
+        && s.split_whitespace().any(|w| {
+            let end = w.trim_end_matches([')', '»', '"', '\'', '*', '_', '.', ',', '!', '…']);
+            end.ends_with('?') && !w.contains("://")
+        })
 }
 
 #[cfg(test)]
