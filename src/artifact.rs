@@ -1,0 +1,296 @@
+//! What messages point at: a ticket, a page, a file, by one ID however each message writes it.
+
+use mostik_plugin_api::MessageView;
+
+use crate::text::fold;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// `ticket:PAY-12`, `url:wiki.ru/pay`, `file:схема.png`.
+    pub id: String,
+    /// As it was written.
+    pub shown: String,
+}
+
+/// How a message points at an artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Points {
+    Exactly,
+    /// The same page with other parameters, or one below it.
+    Near,
+    No,
+}
+
+/// Keys of a ticket's form that are none.
+const NOT_TICKETS: &[&str] = &[
+    "UTF", "SHA", "ISO", "RFC", "HTTP", "TLS", "SSL", "MD", "AES", "RSA", "GPT", "CVE", "IPV", "COVID",
+];
+
+/// What an agent names: a ticket, a page or else a file.
+pub fn artifact(s: &str) -> Artifact {
+    let s = s.trim();
+    if let Some(key) = tickets(s).into_iter().next() {
+        return Artifact {
+            id: format!("ticket:{key}"),
+            shown: key,
+        };
+    }
+    let host_first = s
+        .split_once('/')
+        .is_some_and(|(host, _)| host.contains('.') && !host.contains(' '));
+    if s.contains("://") || host_first || fold(s).starts_with("www.") {
+        return page(s);
+    }
+    file(s)
+}
+
+fn file(s: &str) -> Artifact {
+    Artifact {
+        id: format!("file:{}", fold(s.trim())),
+        shown: s.trim().to_owned(),
+    }
+}
+
+/// A page without its scheme, `www.`, fragment, trailing slash and marketing parameters.
+fn page(s: &str) -> Artifact {
+    let folded = fold(s);
+    let bare = folded.split_once("://").map_or(folded.as_str(), |(_, rest)| rest);
+    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    let bare = bare.split('#').next().unwrap_or_default();
+    let (path, query) = bare.split_once('?').unwrap_or((bare, ""));
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|p| {
+            let name = p.split('=').next().unwrap_or_default();
+            !p.is_empty() && !name.starts_with("utm_") && !matches!(name, "from" | "source" | "ref" | "t" | "s")
+        })
+        .collect();
+    let mut id = format!("url:{}", path.trim_end_matches('/'));
+    if !kept.is_empty() {
+        id = format!("{id}?{}", kept.join("&"));
+    }
+    Artifact {
+        id,
+        shown: s.to_owned(),
+    }
+}
+
+/// The ticket keys of `s` (`ABC-123`), their names in capitals.
+fn tickets(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for start in 0..chars.len() {
+        let joined = start > 0 && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '_' | '-'));
+        if joined || !chars[start].is_ascii_alphabetic() {
+            continue;
+        }
+        let dash = start + chars[start..].iter().take_while(|c| name(**c)).count();
+        let digits = chars
+            .get(dash + 1..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let end = dash + 1 + digits;
+        let goes_on = chars.get(end).is_some_and(|c| c.is_alphanumeric() || *c == '_')
+            || chars.get(end) == Some(&'-') && chars.get(end + 1).is_some_and(|c| c.is_alphanumeric());
+        if chars.get(dash) != Some(&'-') || !(2..=12).contains(&(dash - start)) || !(1..=7).contains(&digits) || goes_on
+        {
+            continue;
+        }
+        let key: String = chars[start..dash].iter().collect::<String>().to_uppercase();
+        if !NOT_TICKETS.contains(&key.as_str()) {
+            out.push(format!("{key}-{}", chars[dash + 1..end].iter().collect::<String>()));
+        }
+    }
+    out
+}
+
+/// What a word of a message points at: a ticket written in capitals or in an address, or a page.
+fn pointed(word: &str) -> Option<Artifact> {
+    let word = word.trim_matches([
+        '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
+    ]);
+    let is_page = word.contains("://") || bare_page(word);
+    match tickets(word).into_iter().next() {
+        Some(key) if is_page || word.contains(&key) => Some(Artifact {
+            id: format!("ticket:{key}"),
+            shown: key,
+        }),
+        _ if is_page => Some(page(word)),
+        _ => None,
+    }
+}
+
+/// An address without its scheme: a host whose last part is of letters, and a path.
+fn bare_page(word: &str) -> bool {
+    let Some((host, path)) = word.split_once('/') else {
+        return false;
+    };
+    let top = host.rsplit_once('.').map_or("", |(_, top)| top);
+    !path.is_empty() && top.chars().count() >= 2 && top.chars().all(char::is_alphabetic)
+}
+
+/// The texts of a message that are written in it: its own, its quote's and forwards'.
+fn texts(m: &MessageView) -> impl Iterator<Item = &str> {
+    std::iter::once(m.text.as_str()).chain(m.quote.iter().chain(&m.forwarded).map(|q| q.text.as_str()))
+}
+
+impl Artifact {
+    /// Whether `m` points at it, or at something near.
+    pub fn is_in(&self, m: &MessageView) -> Points {
+        if m.files.iter().any(|f| file(f).id == self.id) {
+            return Points::Exactly;
+        }
+        if let Some(key) = self.id.strip_prefix("ticket:") {
+            // A key counts however it is written: it is known for one.
+            let has = texts(m)
+                .flat_map(str::split_whitespace)
+                .any(|w| tickets(w).iter().any(|k| k == key));
+            return if has { Points::Exactly } else { Points::No };
+        }
+        if let Some(name) = self.id.strip_prefix("file:") {
+            return if texts(m).any(|t| fold(t).contains(name)) {
+                Points::Exactly
+            } else {
+                Points::No
+            };
+        }
+        let mut near = Points::No;
+        for word in texts(m).flat_map(str::split_whitespace).filter(|w| w.contains('/')) {
+            match pointed(word).map(|a| self.near(&a)) {
+                Some(Points::Exactly) => return Points::Exactly,
+                Some(Points::Near) => near = Points::Near,
+                _ => {}
+            }
+        }
+        near
+    }
+
+    fn near(&self, other: &Artifact) -> Points {
+        if other.id == self.id {
+            return Points::Exactly;
+        }
+        let path = |a: &Artifact| {
+            a.id.strip_prefix("url:")
+                .map(|p| p.split('?').next().unwrap_or(p).to_owned())
+        };
+        match (path(self), path(other)) {
+            (Some(own), Some(other)) if other == own || other.starts_with(&format!("{own}/")) => Points::Near,
+            _ => Points::No,
+        }
+    }
+
+    /// What the server's search finds it by: of a page, the last part of its path, and the page.
+    pub fn queries(&self) -> Vec<String> {
+        let Some(page) = self.id.strip_prefix("url:") else {
+            return vec![self.shown.clone()];
+        };
+        let last = page
+            .split(['/', '?', '&', '='])
+            .skip(1)
+            .filter(|p| p.chars().count() > 2)
+            .last();
+        last.map(str::to_owned).into_iter().chain([page.to_owned()]).collect()
+    }
+}
+
+/// The artifacts a message points at, each once, at most fifty.
+pub fn artifacts(m: &MessageView) -> Vec<Artifact> {
+    let mut out: Vec<Artifact> = Vec::new();
+    let found = texts(m)
+        .flat_map(str::split_whitespace)
+        .filter_map(pointed)
+        .chain(m.files.iter().map(|f| file(f)));
+    for a in found {
+        if out.len() == 50 {
+            break;
+        }
+        if !out.iter().any(|o| o.id == a.id) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(text: &str) -> MessageView {
+        MessageView {
+            text: text.into(),
+            ..MessageView::default()
+        }
+    }
+
+    #[test]
+    fn a_ticket_is_one_however_it_is_written() {
+        for s in ["PAY-12", "pay-12", "https://tracker.ya.ru/PAY-12", "см. PAY-12."] {
+            assert_eq!(artifact(s).id, "ticket:PAY-12", "{s}");
+        }
+        for s in [
+            "UTF-8",
+            "sha-256",
+            "PAY-",
+            "-12",
+            "a-1",
+            "PAY-12a",
+            "PAY-12-34",
+            "2026-11",
+            "x-PAY-12",
+        ] {
+            assert!(!artifact(s).id.starts_with("ticket:"), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_one_however_it_is_written() {
+        let id = artifact("https://wiki.ru/Pay/API/").id;
+        for s in [
+            "http://www.wiki.ru/pay/api",
+            "wiki.ru/pay/api",
+            "https://wiki.ru/pay/api?utm_source=x#part",
+        ] {
+            assert_eq!(artifact(s).id, id, "{s}");
+        }
+        assert_ne!(artifact("https://wiki.ru/pay/api?page=2").id, id);
+        assert_eq!(
+            artifact("https://wiki.ru/pay/api").queries(),
+            ["api", "wiki.ru/pay/api"]
+        );
+        assert_eq!(artifact("https://wiki.ru").queries(), ["wiki.ru"]);
+        assert_eq!(artifact("Макет v2.fig").id, "file:макет v2.fig");
+    }
+
+    #[test]
+    fn a_message_says_what_it_points_at() {
+        let m = MessageView {
+            files: vec!["Схема.png".into()],
+            ..of("Делаем по PAY-12 (https://wiki.ru/pay), а не по a-1; https://t.ru/CORE-7?x=1")
+        };
+        let ids: Vec<String> = artifacts(&m).into_iter().map(|a| a.id).collect();
+        assert_eq!(
+            ids,
+            ["ticket:PAY-12", "url:wiki.ru/pay", "ticket:CORE-7", "file:схема.png"]
+        );
+        let is = |what: &str, m: &MessageView| artifact(what).is_in(m);
+        assert_eq!(is("core-7", &m), Points::Exactly);
+        assert_eq!(is("схема.png", &m), Points::Exactly);
+        assert_eq!(is("PAY-1", &m), Points::No);
+        assert_eq!(is("PAY-12", &of("по pay-12 и PAY-7/PAY-9")), Points::Exactly);
+        assert_eq!(is("PAY-9", &of("по pay-12 и PAY-7/PAY-9")), Points::Exactly);
+        assert_eq!(is("PAY-12", &of("PAY-123 отменяем, pay-12a тоже")), Points::No);
+        assert_eq!(is("схема.png", &of("смотри Схема.PNG в облаке")), Points::Exactly);
+        let page = "https://wiki.ru/refund";
+        assert_eq!(is(page, &of("см. wiki.ru/refund.")), Points::Exactly);
+        assert_eq!(
+            is(page, &of("[тут](https://wiki.ru/refund?utm_source=x)")),
+            Points::Exactly
+        );
+        assert_eq!(is(page, &of("https://wiki.ru/refund?page=2")), Points::Near);
+        assert_eq!(is(page, &of("https://wiki.ru/refund/api")), Points::Near);
+        assert_eq!(is(page, &of("https://wiki.ru/refunds, и/или v1.2/v1.3")), Points::No);
+    }
+}

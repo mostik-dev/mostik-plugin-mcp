@@ -3,6 +3,8 @@
 //! arguments; the plugin reads chats only through Mostik, keeps nothing between calls and sends nothing
 //! itself: a message for a chat is an answer, and what becomes of it is Mostik's and the user's to decide.
 
+mod artifact;
+mod cues;
 mod lang;
 mod manifest;
 mod refs;
