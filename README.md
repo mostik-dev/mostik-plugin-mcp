@@ -17,7 +17,8 @@
 
 ## Установка
 
-1. Скачайте `mostik_plugin_mcp.wasm` из [Releases](../../releases) или соберите сами.
+1. Скачайте из [Releases](../../releases) в одну папку `mostik_plugin_mcp.wasm` и его подпись
+   `mostik_plugin_mcp.wasm.minisig`: без подписи Мостик модуль не установит.
 2. В настройках Мостика откройте «Плагины» и нажмите «Установить плагин…». Нужен Мостик с API плагинов 4.
 3. На странице плагина откройте «Доступ к чатам» и «Как подключить агента».
 
@@ -32,5 +33,10 @@ cargo build --release --target wasm32-unknown-unknown
 # target/wasm32-unknown-unknown/release/mostik_plugin_mcp.wasm
 ```
 
-CI проверяет формат, clippy и тесты и собирает модуль на каждый push и pull request (артефакт `mostik-plugin-mcp`). Тег
-`vX.Y.Z` с версией из `Cargo.toml` публикует модуль в Releases.
+Модуль называет ключ издателя из `minisign.pub`, поэтому Мостик ставит его только с подписью этим ключом. Её делает
+CI из секрета организации `MINISIGN_KEY`. Своя сборка без ключа ставится, только если убрать `publisher` в
+`src/manifest.rs`, и подписанный плагин она не заменит.
+
+Работа идёт в ветке `dev`. CI проверяет формат, clippy и тесты и собирает модуль на каждый push в `dev` и `main` и на
+pull request (артефакт `mostik-plugin-mcp-X.Y.Z`). Слияние `dev` в `main` публикует модуль в Releases с тегом `vX.Y.Z`:
+X.Y берётся из `Cargo.toml`, Z на единицу больше последнего релиза `vX.Y.*`. Для новой функции поднимите X.Y в `Cargo.toml`.
