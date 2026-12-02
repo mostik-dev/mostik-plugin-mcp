@@ -5,11 +5,14 @@
 
 mod artifact;
 mod cues;
+#[cfg(test)]
+mod fake;
 mod lang;
 mod manifest;
 mod refs;
 mod text;
 mod time;
+mod work;
 
 use mostik_plugin_api::Manifest;
 use mostik_plugin_api::guest::{Plugin, export_plugin};
