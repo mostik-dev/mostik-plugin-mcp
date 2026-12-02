@@ -1,6 +1,6 @@
 [package]
 name = "mostik-plugin-mcp"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,8 +11,10 @@ description = "A Mostik plugin: MCP access to Telemost chats for AI agents"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# The tag of the first Mostik release with plugins once there is one.
 mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", branch = "plugins", features = ["guest"] }
+
+[dev-dependencies]
+serde_json = "1"
 
 [profile.release]
 opt-level = "s"
