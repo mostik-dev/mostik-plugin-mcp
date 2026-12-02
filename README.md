@@ -32,5 +32,6 @@ cargo build --release --target wasm32-unknown-unknown
 # target/wasm32-unknown-unknown/release/mostik_plugin_mcp.wasm
 ```
 
-CI проверяет формат, clippy и тесты и собирает модуль на каждый push и pull request (артефакт `mostik-plugin-mcp`). Тег
-`vX.Y.Z` с версией из `Cargo.toml` публикует модуль в Releases.
+Работа идёт в ветке `dev`. CI проверяет формат, clippy и тесты и собирает модуль на каждый push в `dev` и `main` и на
+pull request (артефакт `mostik-plugin-mcp-X.Y.Z`). Слияние `dev` в `main` публикует модуль в Releases с тегом `vX.Y.Z`:
+X.Y берётся из `Cargo.toml`, Z на единицу больше последнего релиза `vX.Y.*`. Для новой функции поднимите X.Y в `Cargo.toml`.

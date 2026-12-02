@@ -2,10 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [dev, main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -13,8 +19,35 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Version
+        id: version
+        env:
+          RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          base=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          version=$base
+          if [ "$RELEASE" = true ]; then
+            prefix="v${base%.*}."
+            last=$(git ls-remote --tags --refs origin \
+              | awk -v p="refs/tags/$prefix" 'index($2, p) == 1 { s = substr($2, length(p) + 1); if (s ~ /^[0-9]+$/) print s }' \
+              | sort -n | tail -1)
+            patch=${base##*.}
+            if [ -n "$last" ] && [ $((last + 1)) -gt "$patch" ]; then
+              patch=$((last + 1))
+            fi
+            version="${base%.*}.$patch"
+          fi
+          {
+            echo "version=$version"
+            echo "release=$RELEASE"
+          } | tee -a "$GITHUB_OUTPUT"
+
       - name: Toolchain
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
@@ -23,27 +56,43 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+      - name: Set version ${{ steps.version.outputs.version }}
+        if: steps.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sed -i "/^\[package\]/,/^\[/s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"mostik-plugin-mcp\"$/{n;s/^version = \".*\"/version = \"$VERSION\"/}" Cargo.lock
+          git diff --stat
+
       - run: cargo build --locked --release --target wasm32-unknown-unknown
       - uses: actions/upload-artifact@v7
         with:
-          name: mostik-plugin-mcp
+          name: mostik-plugin-mcp-${{ steps.version.outputs.version }}
           path: target/wasm32-unknown-unknown/release/mostik_plugin_mcp.wasm
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
+    if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - name: The tag is the crate's version
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       - uses: actions/download-artifact@v8
         with:
-          name: mostik-plugin-mcp
-      - name: Release
+          name: mostik-plugin-mcp-${{ needs.build.outputs.version }}
+
+      - name: Publish v${{ needs.build.outputs.version }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" mostik_plugin_mcp.wasm --title "$GITHUB_REF_NAME" --generate-notes
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" mostik_plugin_mcp.wasm --clobber
+          else
+            gh release create "v$VERSION" mostik_plugin_mcp.wasm \
+              --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          fi
