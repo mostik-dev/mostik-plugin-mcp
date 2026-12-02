@@ -2,15 +2,18 @@
 //! and quote, and always say what they did not look at.
 
 mod access;
+mod act;
 mod chat;
 mod discussions;
 mod evidence;
 mod file;
 mod history;
+mod inbox;
 mod people;
 mod questions;
 mod search;
 mod trace;
+mod wait;
 
 use std::collections::BTreeMap;
 
@@ -31,13 +34,24 @@ const MAX_TERMS: usize = 60;
 pub fn act(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Answer, String> {
     match name {
         "request_access" => access::request(args),
+        "send_message" | "draft_message" => act::message(&mut Work::new(host, now)?, args, name == "draft_message"),
+        "wait_for_messages" => {
+            let mut work = Work::new(host, now)?;
+            match work.chats.is_empty() {
+                true => Err(no_chats()),
+                false => wait::begin(&mut work, args),
+            }
+        }
         _ => run(host, name, args, now).map(Answer::Text),
     }
 }
 
 /// Answers with what a wait brought.
-pub fn heard(_host: &mut dyn Host, name: &str, _args: &ToolArgs, _heard: &Heard, _now: Now) -> Result<String, String> {
-    Err(tr!("инструмента {name} нет", "no tool {name}"))
+pub fn heard(host: &mut dyn Host, name: &str, args: &ToolArgs, heard: &Heard, now: Now) -> Result<String, String> {
+    match name {
+        "wait_for_messages" => wait::answer(&mut Work::new(host, now)?, args, heard),
+        _ => Err(tr!("инструмента {name} нет", "no tool {name}")),
+    }
 }
 
 /// Answers a tool that only reads.
@@ -59,6 +73,7 @@ fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Str
         "trace_artifact" => trace::trace(&mut work, args),
         "check_evidence" => evidence::check(&mut work, args),
         "read_file" => file::read(&mut work, args),
+        "waiting_for_me" => inbox::waiting(&mut work, args),
         "list_participants" => people::list(&mut work, args),
         _ => Err(tr!("инструмента {name} нет", "no tool {name}")),
     }
