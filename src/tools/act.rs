@@ -192,49 +192,103 @@ fn prose(line: &str) -> String {
 /// that is not empty.
 const MARKERS: [&str; 5] = ["`", "**", "__", "~~", "++"];
 
-/// `text` with runs of spaces made one outside inline code, its markup read as Mostik reads it: a pair is
-/// taken whole, code as it is, a style with what is inside it read the same way.
+/// `text` with runs of spaces made one outside inline code, its markup read as Mostik reads it: at each
+/// place a pair of markers, a `[caption](address)` link or, at a word's start, a bare address is taken
+/// whole. Code keeps its spaces; a style or a link shows what is in it as text.
 fn spaced(text: &str) -> String {
-    let squeeze = |s: &str| {
-        let (mut out, mut gap) = (String::new(), false);
-        for c in s.chars() {
-            if c.is_whitespace() {
-                gap = true;
-                continue;
+    let (mut out, mut plain, mut i) = (String::new(), 0, 0);
+    while i < text.len() {
+        let rest = &text[i..];
+        let pair = MARKERS.iter().find_map(|m| {
+            let inner = rest.strip_prefix(m)?.find(m)?;
+            (inner > 0).then_some((*m, m.len() * 2 + inner))
+        });
+        if let Some((marker, len)) = pair {
+            if marker == "`" {
+                out += &squeeze(&text[plain..i]);
+                out += &rest[..len];
+                plain = i + len;
             }
-            if gap {
-                out.push(' ');
-            }
-            gap = false;
-            out.push(c);
+            i += len;
+            continue;
+        }
+        let word_start = text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        i += link_len(rest)
+            .or_else(|| word_start.then(|| url_len(rest)).flatten())
+            .unwrap_or_else(|| rest.chars().next().map_or(1, char::len_utf8));
+    }
+    out + &squeeze(&text[plain..])
+}
+
+/// `s` with each run of spaces made one.
+fn squeeze(s: &str) -> String {
+    let (mut out, mut gap) = (String::new(), false);
+    for c in s.chars() {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
         }
         if gap {
             out.push(' ');
         }
-        out
-    };
-    let (mut out, mut plain, mut i) = (String::new(), 0, 0);
-    while i < text.len() {
-        let pair = MARKERS.iter().find_map(|m| {
-            let start = i + m.len();
-            let end = text[i..].starts_with(m).then(|| text[start..].find(m)).flatten()?;
-            (end > 0).then_some((*m, start, start + end))
-        });
-        let Some((marker, start, end)) = pair else {
-            i += text[i..].chars().next().map_or(1, char::len_utf8);
-            continue;
-        };
-        out += &squeeze(&text[plain..i]);
-        out += marker;
-        match marker {
-            "`" => out += &text[start..end],
-            _ => out += &spaced(&text[start..end]),
-        }
-        out += marker;
-        i = end + marker.len();
-        plain = i;
+        gap = false;
+        out.push(c);
     }
-    out + &squeeze(&text[plain..])
+    if gap {
+        out.push(' ');
+    }
+    out
+}
+
+/// The length of a `[caption](address)` link at the start of `rest`, as Mostik finds it: a caption of one
+/// line without `[`, an `http(s)` or `mailto` address, perhaps a `"title"` after one space.
+fn link_len(rest: &str) -> Option<usize> {
+    let caption = rest.strip_prefix('[')?;
+    let mid = caption.find("](")?;
+    if mid == 0 || caption[..mid].contains(['[', '\n']) {
+        return None;
+    }
+    let target = &caption[mid + 2..];
+    let end = target.find(')')?;
+    let target = &target[..end];
+    if !["http://", "https://", "mailto:"].iter().any(|p| starts_ci(target, p)) {
+        return None;
+    }
+    if let Some(space) = target.find(|c: char| c.is_whitespace() || c.is_control()) {
+        let title = &target[space..];
+        let quoted = title.len() >= 3 && title.starts_with(" \"") && title.ends_with('"');
+        if space == 0 || !quoted || title.contains('\n') {
+            return None;
+        }
+    }
+    Some(1 + mid + 2 + end + 1)
+}
+
+/// The length of a bare `http(s)://…` address at the start of `rest`, as Mostik finds it: up to a space,
+/// `<`, `>` or `"`, without the punctuation at its end and a `)` that closes nothing in it.
+fn url_len(rest: &str) -> Option<usize> {
+    if !["http://", "https://"].iter().any(|p| starts_ci(rest, p)) {
+        return None;
+    }
+    let url = &rest[..rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+        .unwrap_or(rest.len())];
+    let opened = url.matches('(').count();
+    let (mut closed, mut end) = (url.matches(')').count(), url.len());
+    while let Some(last) = url[..end].chars().next_back() {
+        let unbalanced = last == ')' && opened < closed;
+        if !(matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '»') || unbalanced) {
+            break;
+        }
+        end -= last.len_utf8();
+        closed -= usize::from(last == ')');
+    }
+    (end > "https://".len()).then_some(end)
+}
+
+fn starts_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 #[cfg(test)]
@@ -260,8 +314,17 @@ mod tests {
         assert_eq!(tidy("a`b  c`  d"), "a`b  c` d");
         assert_eq!(
             tidy("`x = 2 **  3`  and  **bold  `c  d`**"),
-            "`x = 2 **  3` and **bold `c  d`**"
+            "`x = 2 **  3` and **bold `c d`**"
         );
+        assert_eq!(
+            tidy("https://example.org/c++  `printf 'a  b'; c++`"),
+            "https://example.org/c++ `printf 'a  b'; c++`"
+        );
+        assert_eq!(
+            tidy("[a  `b](https://e.org)  `c  d`  [x](http)  `e  f`"),
+            "[a `b](https://e.org) `c  d` [x](http) `e  f`"
+        );
+        assert_eq!(tidy("xhttps://e.org/`a  b`"), "xhttps://e.org/`a  b`");
         for bad in [
             "So:\n```cargo build```\nok",
             "```ls\n```",
