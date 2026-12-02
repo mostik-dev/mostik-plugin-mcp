@@ -3,6 +3,7 @@
 
 mod access;
 mod chat;
+mod discussions;
 mod people;
 mod search;
 
@@ -45,6 +46,8 @@ fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Str
     }
     match name {
         "search_messages" => search::find(&mut work, args),
+        "find_discussions" => discussions::find(&mut work, args),
+        "read_discussion" => discussions::read(&mut work, args),
         "read_chat" => chat::read(&mut work, args),
         "list_participants" => people::list(&mut work, args),
         _ => Err(tr!("инструмента {name} нет", "no tool {name}")),
