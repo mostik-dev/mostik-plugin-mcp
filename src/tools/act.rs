@@ -183,9 +183,18 @@ fn tidy(text: &str) -> Result<String, String> {
 }
 
 /// A line outside code blocks with one space between words, but inline code (`a  b`) as it is: Mostik
-/// shows its spaces. A backtick is code only where it opens at a word's start and closes before no letter,
-/// with no other markup inside, as Mostik reads it; any other is a sign of the text.
+/// shows its spaces.
 fn prose(line: &str) -> String {
+    spaced(line).trim().to_owned()
+}
+
+/// The markers of inline markup, as Mostik pairs them: at each place the first that closes, around a text
+/// that is not empty.
+const MARKERS: [&str; 5] = ["`", "**", "__", "~~", "++"];
+
+/// `text` with runs of spaces made one outside inline code, its markup read as Mostik reads it: a pair is
+/// taken whole, code as it is, a style with what is inside it read the same way.
+fn spaced(text: &str) -> String {
     let squeeze = |s: &str| {
         let (mut out, mut gap) = (String::new(), false);
         for c in s.chars() {
@@ -204,26 +213,28 @@ fn prose(line: &str) -> String {
         }
         out
     };
-    let (mut out, mut from, mut at) = (String::new(), 0, 0);
-    while let Some(open) = line[at..].find('`').map(|k| at + k) {
-        at = open + 1;
-        let opens = line[..open]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_whitespace() || "([{\"'«".contains(c));
-        let Some(close) = line[open + 1..].find('`').map(|k| open + 1 + k) else {
-            break;
+    let (mut out, mut plain, mut i) = (String::new(), 0, 0);
+    while i < text.len() {
+        let pair = MARKERS.iter().find_map(|m| {
+            let start = i + m.len();
+            let end = text[i..].starts_with(m).then(|| text[start..].find(m)).flatten()?;
+            (end > 0).then_some((*m, start, start + end))
+        });
+        let Some((marker, start, end)) = pair else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
         };
-        let inner = &line[open + 1..close];
-        let closes = !line[close + 1..].starts_with(char::is_alphanumeric);
-        if opens && closes && !inner.is_empty() && !["**", "__", "~~"].iter().any(|m| inner.contains(m)) {
-            out += &squeeze(&line[from..open]);
-            out += &line[open..=close];
-            (from, at) = (close + 1, close + 1);
+        out += &squeeze(&text[plain..i]);
+        out += marker;
+        match marker {
+            "`" => out += &text[start..end],
+            _ => out += &spaced(&text[start..end]),
         }
+        out += marker;
+        i = end + marker.len();
+        plain = i;
     }
-    out += &squeeze(&line[from..]);
-    out.trim().to_owned()
+    out + &squeeze(&text[plain..])
 }
 
 #[cfg(test)]
@@ -246,7 +257,11 @@ mod tests {
         assert_eq!(tidy("  run  `printf 'a  b'`  now  `x` "), "run `printf 'a  b'` now `x`");
         assert_eq!(tidy("a  `b  c"), "a `b c");
         assert_eq!(tidy("**literal `**  and `x  y`"), "**literal `** and `x  y`");
-        assert_eq!(tidy("a`b  c`  d"), "a`b c` d");
+        assert_eq!(tidy("a`b  c`  d"), "a`b  c` d");
+        assert_eq!(
+            tidy("`x = 2 **  3`  and  **bold  `c  d`**"),
+            "`x = 2 **  3` and **bold `c  d`**"
+        );
         for bad in [
             "So:\n```cargo build```\nok",
             "```ls\n```",
