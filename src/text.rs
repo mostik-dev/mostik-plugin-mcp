@@ -1,5 +1,5 @@
-//! Words: how texts of chats are matched against what an agent looks for, and how they are written into
-//! answers so that nothing people wrote passes for the answer's own marks.
+//! Matching chat texts against queries, and writing them into answers so that user text cannot imitate
+//! the answer's own markup.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use mostik_plugin_api::limits::MAX_QUERY;
 
 use crate::lang::either;
 
-/// Lower case, `ё` as `е`.
+/// Lowercase, `ё` -> `е`.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -18,8 +18,7 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// Pages of messages go through here: the letters they are written in take the short way, the tables of
-/// Unicode are slow in an interpreter.
+/// Fast path for common letters: Unicode tables are slow in an interpreter.
 fn push_folded(out: &mut String, c: char) {
     match c {
         c if c.is_ascii() => out.push(c.to_ascii_lowercase()),
@@ -54,8 +53,8 @@ fn lower(c: char) -> bool {
     }
 }
 
-/// The stem of a folded word: Russian by Snowball, English by its plainest endings. A word of digits,
-/// underscores or mixed scripts is a name and is its own stem.
+/// Stem of a folded word: Snowball for Russian, plain suffixes for English. Words with digits, `_`
+/// or mixed scripts are names and stay as is.
 pub fn stem(word: &str) -> String {
     if word.chars().all(|c| c.is_ascii_lowercase()) {
         stem_english(word)
@@ -81,7 +80,7 @@ fn stem_english(word: &str) -> String {
         let rest = w.len().saturating_sub(ending.len());
         if w.ends_with(ending) && rest >= 3 && vowel(&w[..rest]) {
             w.truncate(rest);
-            // A consonant doubled before the ending: stopped, stopping; not agreed, seeing.
+            // Doubled consonant: stopped, stopping; not agreed, seeing.
             let b = w.as_bytes();
             if b[rest - 1] == b[rest - 2] && !b"aeiouylsz".contains(&b[rest - 1]) {
                 w.pop();
@@ -89,7 +88,7 @@ fn stem_english(word: &str) -> String {
             break;
         }
     }
-    // Time, timed and timing, agree, agreed and agreeing are one word.
+    // time/timed/timing, agree/agreed/agreeing stem alike.
     while w.ends_with('e') && w.len() > 3 {
         w.pop();
     }
@@ -98,7 +97,7 @@ fn stem_english(word: &str) -> String {
 
 const RU_VOWELS: &str = "аеиоуыэюя";
 
-/// Endings of the Snowball Russian stemmer: those of the first list of a pair count only after `а` or `я`.
+/// Snowball Russian endings; the first list of a pair applies only after `а` or `я`.
 const GERUND: (&[&str], &[&str]) = (
     &["в", "вши", "вшись"],
     &["ив", "ивши", "ившись", "ыв", "ывши", "ывшись"],
@@ -130,14 +129,14 @@ fn stem_russian(word: &str) -> String {
         return word.to_owned();
     };
     let rv = first + 1;
-    // R1 begins after the first non-vowel that follows a vowel; R2 is the same of R1.
+    // R1: after the first non-vowel following a vowel; R2: the same within R1.
     let region = |from: usize| {
         (from + 1..w.len())
             .find(|&i| !vowel(w[i]) && vowel(w[i - 1]))
             .map_or(w.len(), |i| i + 1)
     };
     let r2 = region(region(0));
-    // The end of the word without the longest of `after_a` (only after а or я) and `any` that is in RV.
+    // Strip the longest ending in RV: `after_a` (only after а/я) or `any`.
     let among = |end: usize, after_a: &[&str], any: &[&str]| -> Option<usize> {
         let ends = |e: &&str| {
             let n = e.chars().count();
@@ -178,7 +177,7 @@ fn stem_russian(word: &str) -> String {
     if let Some(at) = among(end, &[], &["ейш", "ейше"]) {
         end = at;
     }
-    // Undoubled нн, or a soft sign gone.
+    // Undouble нн, drop ь.
     let double_n = end >= rv + 2 && w[end - 1] == 'н' && w[end - 2] == 'н';
     if double_n || end > rv && w[end - 1] == 'ь' {
         end -= 1;
@@ -186,13 +185,12 @@ fn stem_russian(word: &str) -> String {
     w[..end].iter().collect()
 }
 
-/// The words of texts, folded, each with its parts when it is an identifier written in parts
-/// (`userName`, `user_name`, `HTTPServer`). Texts added one after another are apart: no phrase goes over.
+/// Folded words of texts, with parts of identifiers (`userName`, `user_name`, `HTTPServer`).
+/// Phrases do not span separate texts.
 #[derive(Default)]
 pub struct Words {
     folded: String,
-    /// Each word as the range of it in `folded` and the range of its parts in `parts`; an empty word
-    /// stands between texts.
+    /// Ranges of each word in `folded` and of its parts in `parts`; an empty word separates texts.
     words: Vec<((usize, usize), (usize, usize))>,
     parts: Vec<(usize, usize)>,
 }
@@ -211,7 +209,7 @@ impl Words {
         self.folded.reserve(s.len());
         let mut chars = s.chars().peekable();
         let mut before = ' ';
-        // Where the word and its part start, and its first part.
+        // Start of the word, of the part, and the first part.
         let mut word: Option<(usize, usize, usize)> = None;
         while let Some(c) = chars.next() {
             if !word_char(c) {
@@ -242,14 +240,14 @@ impl Words {
             return;
         };
         let end = self.folded.len();
-        // A word of one part has none.
+        // A single part is not recorded.
         if self.parts.len() > parts || part > start {
             self.part(part, end);
         }
         self.words.push(((start, end), (parts, self.parts.len())));
     }
 
-    /// Notes a part of more than one letter.
+    /// Records a part longer than one letter.
     fn part(&mut self, from: usize, to: usize) {
         if self
             .folded
@@ -264,7 +262,7 @@ impl Words {
         self.words.len()
     }
 
-    /// Word `i`, whole and by its parts.
+    /// Word `i` and its parts.
     fn forms(&self, i: usize) -> impl Iterator<Item = &str> {
         let ((start, end), (from, to)) = self.words[i];
         let whole = (start < end).then_some((start, end));
@@ -274,13 +272,13 @@ impl Words {
             .map(|(s, e)| &self.folded[s..e])
     }
 
-    /// The stems of the whole words.
+    /// Stems of whole words.
     pub fn stems(&self) -> Vec<String> {
         let whole = self.words.iter().filter(|((s, e), _)| s < e);
         whole.map(|((s, e), _)| stem(&self.folded[*s..*e])).collect()
     }
 
-    /// Whether the words of `stems` are in it one after another, whole or by their parts.
+    /// Whether `stems` occur consecutively, as words or parts.
     pub fn has(&self, stems: &[String]) -> bool {
         let is = |i: usize, want: &String| self.forms(i).any(|f| f.starts_with(short(want)) && stem(f) == *want);
         !stems.is_empty()
@@ -289,12 +287,12 @@ impl Words {
     }
 }
 
-/// A stem without its last letter: every form of its word starts so.
+/// A stem minus its last letter: the common prefix of all forms.
 fn short(stem: &str) -> &str {
     stem.char_indices().next_back().map_or("", |(at, _)| &stem[..at])
 }
 
-/// One way to say what is looked for: a word or a phrase.
+/// A word or phrase to look for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Term {
     pub text: String,
@@ -302,17 +300,17 @@ pub struct Term {
 }
 
 impl Term {
-    /// A part that every word the term is found by has: of its longest stem, at least two letters.
+    /// A substring every matching word has: from the longest stem, 2+ letters.
     pub fn part(&self) -> Option<String> {
         let longest = self.stems.iter().map(|s| short(s)).max_by_key(|s| s.chars().count())?;
         (longest.chars().count() >= 2).then(|| longest.to_owned())
     }
 }
 
-/// Terms that mean the same: any of them counts.
+/// Synonyms: any of them counts.
 pub type Group = Vec<Term>;
 
-/// Groups as agents write them, `оплата|платёж|payment`: each term on one line, as long as a query.
+/// Parses `оплата|платёж|payment`: one line per term, query length limit.
 pub fn groups(items: &[&str]) -> Vec<Group> {
     let group = |item: &&str| {
         let mut group: Group = Vec::new();
@@ -334,7 +332,7 @@ pub fn groups(items: &[&str]) -> Vec<Group> {
     items.iter().map(group).filter(|g| !g.is_empty()).collect()
 }
 
-/// The groups for the answer: quoted, since an agent may have taken them from a chat.
+/// Quoted, as terms may come from a chat.
 pub fn groups_text(groups: &[Group]) -> String {
     let group = |g: &Group| {
         let terms: Vec<String> = g.iter().map(|t| one_line(&t.text, MAX_QUERY)).collect();
@@ -347,17 +345,16 @@ pub fn groups_text(groups: &[Group]) -> String {
         .join(either(" И ", " AND "))
 }
 
-/// How many bytes of texts one call looks through, and how many words it stems: a call has three seconds
-/// in an interpreter, and chats hold pasted logs.
+/// Per-call limits on bytes scanned and words stemmed: a call has 3 s in an interpreter.
 const MAX_BYTES: usize = 500_000;
 const MAX_STEMMED: usize = 6_000;
-/// How much of each text, in bytes, is looked at once there is no more time for all of it.
+/// Bytes scanned per text after the budget is spent.
 const AT_LEAST: usize = 600;
 
-/// Groups looked for in many messages: a word is stemmed only when it may be a form of a term, and once.
+/// Term groups matched over many messages; each word is stemmed at most once.
 pub struct Matcher<'g> {
     groups: &'g [Group],
-    /// The stems of all terms, sorted, each once.
+    /// Stems of all terms, sorted, unique.
     stems: Vec<&'g str>,
     bytes: Cell<usize>,
     stemmed: Cell<usize>,
@@ -383,7 +380,7 @@ impl<'g> Matcher<'g> {
         }
     }
 
-    /// What to say when not all of the texts were looked through.
+    /// Note for texts not fully scanned.
     pub fn note(&self) -> String {
         match self.bytes.get() == 0 || self.stemmed.get() == 0 {
             true => either(
@@ -395,7 +392,7 @@ impl<'g> Matcher<'g> {
         }
     }
 
-    /// As much of `s` as there is time for, ending at a word's end.
+    /// A prefix of `s` within budget, ending at a word boundary.
     fn some<'s>(&self, s: &'s str) -> &'s str {
         let left = self.bytes.get();
         if s.len() <= left {
@@ -407,14 +404,14 @@ impl<'g> Matcher<'g> {
         while !s.is_char_boundary(at) {
             at -= 1;
         }
-        // Not inside a word: a part of one is another word.
+        // Not mid-word: a fragment is a different word.
         if s[at..].starts_with(word_char) {
             at = s[..at].rfind(|c: char| !word_char(c)).unwrap_or(0);
         }
         &s[..at]
     }
 
-    /// The groups `m` has, as bits, and the terms of them: in its text, file names, quote and forwards.
+    /// Groups (bits) and terms found in text, file names, quote and forwards of `m`.
     pub fn matches(&self, m: &MessageView) -> (u32, Vec<String>) {
         if self.groups.is_empty() {
             return (0, Vec::new());
@@ -424,7 +421,7 @@ impl<'g> Matcher<'g> {
         for text in m.files.iter().map(String::as_str).chain(inside) {
             words.add(self.some(text));
         }
-        // Where each stem is, by the number of the word.
+        // Positions of each stem by word number.
         let mut at: Vec<Vec<usize>> = vec![Vec::new(); self.stems.len()];
         for i in 0..words.len() {
             for form in words.forms(i) {
@@ -457,7 +454,7 @@ impl<'g> Matcher<'g> {
         (bits, terms)
     }
 
-    /// The ids of the stems `form` is a form of.
+    /// Ids of stems that `form` is a form of.
     fn stems_of(&self, form: &str) -> Vec<usize> {
         let first = self
             .stems
@@ -473,7 +470,7 @@ impl<'g> Matcher<'g> {
             return ids.clone();
         }
         let ids: Vec<usize> = match self.stemmed.get() {
-            // No time to tell its form: one that starts as a stem is taken for its form.
+            // Out of budget: a stem prefix counts as a match.
             0 => may.into_iter().filter(|&i| form.starts_with(self.stems[i])).collect(),
             left => {
                 self.stemmed.set(left - 1);
@@ -489,14 +486,13 @@ impl<'g> Matcher<'g> {
     }
 }
 
-/// `s` on one line of at most `cut` characters, with none of the signs answers have of their own, so
-/// what people wrote cannot pass for a line, a quote, a mark or a ref of the answer, nor for a link
-/// Mostik makes: lines are joined with ` / `, runs of spaces are one, the signs are made plain.
+/// `s` on one line, at most `cut` chars, with the answer's markup signs replaced, so it cannot pose as
+/// a line, quote, mark, ref or link. Lines join with ` / `, spaces collapse.
 pub fn one_line(s: &str, cut: usize) -> String {
     cut_line(s, cut).0
 }
 
-/// [`one_line`], and how many characters of `s` it left out when it cut it.
+/// [`one_line`] plus the number of chars cut.
 pub fn cut_line(s: &str, cut: usize) -> (String, Option<usize>) {
     let mut out = String::new();
     let (mut n, mut gap, mut left) = (0, "", None);
@@ -527,7 +523,7 @@ pub fn cut_line(s: &str, cut: usize) -> (String, Option<usize>) {
     (without_refs(&out), left)
 }
 
-/// A sign answers have of their own as a plain one.
+/// Replaces a markup sign with a plain one.
 fn plain_sign(c: char) -> char {
     match c {
         '«' | '»' | '“' | '”' | '„' => '"',
@@ -540,12 +536,12 @@ fn plain_sign(c: char) -> char {
     }
 }
 
-/// A line of a file as answers write it: its spaces and tabs kept, the signs of answers made plain.
+/// A file line: whitespace kept, markup signs replaced.
 pub fn file_line(s: &str) -> String {
     without_refs(&s.chars().map(plain_sign).collect::<String>())
 }
 
-/// `s` with the bracket before what reads as a ref (`[3f9a1b:`) made round.
+/// Rounds the bracket of anything that looks like a ref (`[3f9a1b:`).
 fn without_refs(s: &str) -> String {
     let b = s.as_bytes();
     let reads = |at: usize| {
@@ -559,7 +555,7 @@ fn without_refs(s: &str) -> String {
     out
 }
 
-/// A person's name as answers write it: in «», which no name has.
+/// A person's name in «»; names contain none.
 pub fn person(name: &str) -> String {
     match one_line(name, 128) {
         n if n.is_empty() => either("без имени", "no name").into(),
@@ -680,13 +676,13 @@ mod tests {
             matcher.matches(&of("слово ".repeat(100_000)));
         }
         assert!(!matcher.note().is_empty());
-        // How a text starts is looked at all the same.
+        // The start of a text is still checked.
         assert_eq!(matcher.matches(&of(format!("срок {}", "слово ".repeat(9000)))).0, 2);
         assert_eq!(matcher.matches(&of(format!("{}срок", "слово ".repeat(9000)))).0, 0);
-        // Nor is a word cut into another.
+        // No word is cut into another.
         let cut = format!("{}срокировка", " ".repeat(AT_LEAST - "срок".len()));
         assert_eq!(matcher.matches(&of(cut)).0, 0);
-        // Words that only start as a stem, all different.
+        // Distinct words that only share the prefix.
         let words: String = (0..MAX_STEMMED + 10)
             .map(|i| format!("возврат{} ", base26(i)))
             .collect();

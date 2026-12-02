@@ -1,10 +1,9 @@
-//! The plugin's own words in the language of the call. Only words change with it: the signs answers are
-//! built of («», ‹›, {}, •, ↳, refs in brackets) are the same in both, and what recognises the words of
-//! chats and arguments (stems, cues, dates) knows both languages always.
+//! The plugin's own words in the call's language. Markup («», ‹›, {}, •, ↳, refs) is the same in both,
+//! and chat and argument parsing (stems, cues, dates) always handles both.
 
 use mostik_plugin_api::{Lang, guest};
 
-/// The one of two that is in the language of the call.
+/// Picks by the call's language.
 pub fn either<T>(ru: T, en: T) -> T {
     match guest::lang() {
         Lang::Ru => ru,
@@ -12,7 +11,7 @@ pub fn either<T>(ru: T, en: T) -> T {
     }
 }
 
-/// `format!` of the one of two texts in the language of the call; the arguments go to both.
+/// `format!` with a template per language, same arguments.
 macro_rules! tr {
     ($ru:literal, $en:literal $(, $($args:tt)*)?) => {
         match ::mostik_plugin_api::guest::lang() {
@@ -23,7 +22,7 @@ macro_rules! tr {
 }
 pub(crate) use tr;
 
-/// `n` with its word: Russian forms for 1, 2 and 5, English for 1 and more.
+/// `n` with its noun: Russian 1/2/5 forms, English singular/plural.
 pub fn plural(n: usize, ru: [&str; 3], en: [&str; 2]) -> String {
     let ru = match (n % 10, n % 100) {
         (_, 11..=14) => ru[2],
@@ -43,7 +42,7 @@ pub fn chats(n: usize) -> String {
     plural(n, ["чат", "чата", "чатов"], ["chat", "chats"])
 }
 
-/// How many of a list are not shown, as the end of it: ` и ещё 3`.
+/// Tail for a truncated list: ` и ещё 3`.
 pub fn and_more(n: usize) -> String {
     match n {
         0 => String::new(),

@@ -1,5 +1,5 @@
-//! The tools. They have no model of their own and decide nothing about meaning: they find, group, order
-//! and quote, and always say what they did not look at.
+//! Tools. No model inside and no judgement on meaning: they find, group, order and quote, and report
+//! what was not looked at.
 
 mod access;
 mod act;
@@ -24,11 +24,11 @@ use crate::text::{Group, Matcher, groups, one_line};
 use crate::time::Now;
 use crate::work::{Host, MAX_ANSWER, MAX_CHATS, Scope, Work};
 
-/// The most groups of terms, and synonyms in all of them.
+/// Max term groups, and synonyms in total.
 const MAX_GROUPS: usize = 6;
 const MAX_TERMS: usize = 60;
 
-/// Answers a call of tool `name`: with a text, a message for a chat, a wait or a request for access.
+/// Handles a call of `name`: text, outgoing message, wait or access request.
 pub fn act(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Answer, String> {
     match name {
         "request_access" => access::request(args),
@@ -44,7 +44,7 @@ pub fn act(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result
     }
 }
 
-/// Answers with what a wait brought.
+/// Answers with the wait result.
 pub fn heard(host: &mut dyn Host, name: &str, args: &ToolArgs, heard: &Heard, now: Now) -> Result<String, String> {
     match name {
         "wait_for_messages" => wait::answer(&mut Work::new(host, now)?, args, heard),
@@ -52,7 +52,7 @@ pub fn heard(host: &mut dyn Host, name: &str, args: &ToolArgs, heard: &Heard, no
     }
 }
 
-/// Answers a tool that only reads.
+/// Handles read-only tools.
 fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<String, String> {
     let mut work = Work::new(host, now)?;
     if name == "list_sources" {
@@ -80,14 +80,14 @@ fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Str
 fn no_chats() -> String {
     tr!(
         "плагину не разрешён ни один чат: попросите доступ через request_access, или пусть пользователь отметит чаты в \
-         «Настройки → Плагины», «Доступ к чатам» плагина «{}»",
-        "the plugin may read no chat: ask for access with request_access, or let the user pick chats in «Preferences → \
-         Plugins», «Chat access» of the plugin «{}»",
+         настройках, раздел «Плагины», «Доступ к чатам» плагина «{}»",
+        "the plugin may read no chat: ask for access with request_access, or let the user pick chats in Preferences, section \
+         «Plugins», «Chat access» of the plugin «{}»",
         manifest::name()
     )
 }
 
-/// `list_sources`: the chats, and the time now. Asks Mostik for nothing but the list.
+/// `list_sources`: chats and current time; no requests beyond the list.
 fn sources(work: &Work, query: Option<&str>) -> String {
     if work.all.is_empty() {
         return tr!("Чатов нет: {}.", "No chats: {}.", no_chats());
@@ -144,7 +144,7 @@ fn sources(work: &Work, query: Option<&str>) -> String {
     )
 }
 
-/// The chats, the period and the author a call is about.
+/// Chats, period and author of a call.
 fn scope(work: &Work, args: &ToolArgs) -> Result<Scope, String> {
     let time = |name: &str, end| args.text(name).map(|s| work.now.parse(s, end)).transpose();
     let mut chats = work.chats.pick(&args.texts("chats"))?;
@@ -164,7 +164,7 @@ fn scope(work: &Work, args: &ToolArgs) -> Result<Scope, String> {
     }
 }
 
-/// The groups of `terms`, which a tool may need.
+/// Term groups from `terms`.
 fn terms(args: &ToolArgs, needed: bool) -> Result<Vec<Group>, String> {
     let found = groups(&args.texts("terms"));
     if found.iter().map(Vec::len).sum::<usize>() > MAX_TERMS {
@@ -193,16 +193,15 @@ fn limit(args: &ToolArgs, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// A message found, with the groups it has (as bits) and their terms.
+/// A hit with its group bits and terms.
 pub struct Hit {
     pub m: MessageView,
     pub bits: u32,
     pub terms: Vec<String>,
 }
 
-/// Searches the server for the terms of the first group, which the agent was told to make the most telling,
-/// and for the first of the second when the first is a lone term, as far as the call has requests. Gives
-/// what was found in the scope, oldest first, and the terms not asked for, in words for the coverage.
+/// Searches the first group (the most distinctive), plus the first term of the second if the first has
+/// one term, within budget. Returns hits in scope, oldest first, and a note on terms not searched.
 fn hits(work: &mut Work, scope: &Scope, groups: &[Group], matcher: &Matcher) -> Result<(Vec<Hit>, String), String> {
     let second = groups.get(1).filter(|_| groups[0].len() == 1).and_then(|g| g.first());
     let wanted: Vec<(u32, &str)> = groups[0]
@@ -211,8 +210,7 @@ fn hits(work: &mut Work, scope: &Scope, groups: &[Group], matcher: &Matcher) -> 
         .chain(second.map(|t| (1, t.text.as_str())))
         .collect();
     let (asked, left) = wanted.split_at(wanted.len().min(work.queries_for(&scope.chats).max(1)));
-    // Each message found once, with the groups it was found for: the server knows more forms of a word
-    // than the stems here.
+    // Dedupe hits and keep their groups: the server knows more word forms than the local stemmer.
     let mut found: Vec<(MessageView, u32)> = Vec::new();
     for (group, query) in asked {
         found.extend(work.search(&scope.chats, query).into_iter().map(|m| (m, 1 << group)));
@@ -263,7 +261,7 @@ pub(crate) mod tests {
         ToolArgs(v.as_object().cloned().unwrap_or_default())
     }
 
-    /// The text a tool answers in `lang`, or why it failed.
+    /// Answer text in `lang`, or the error.
     pub fn call(host: &mut Fake, lang: Lang, name: &str, v: Value) -> Result<String, String> {
         in_lang(lang, || match act(host, name, &args(v), now())? {
             Answer::Text(text) => Ok(text),
@@ -351,7 +349,7 @@ pub(crate) mod tests {
             let [ru, en] = Lang::ALL.map(|l| call(&mut team(), l, name, v.clone()).unwrap());
             assert!(!refs(&ru).is_empty() || name == "waiting_for_me", "{name}: {ru}");
             assert_eq!(refs(&ru), refs(&en), "{name}");
-            // Dates are written in two ways: their numbers are the same, in another order.
+            // Same numbers in either date order.
             let sorted = |mut d: Vec<String>| {
                 d.sort();
                 d

@@ -1,5 +1,4 @@
-//! `read_file`: the text of a text file of a message, a part at a time. Each line is in «», as all that
-//! people wrote is, with its spaces kept: code, logs and tables read as they were written.
+//! `read_file`: a text file of a message, in parts. Lines are in «» with whitespace preserved.
 
 use mostik_plugin_api::ToolArgs;
 use mostik_plugin_api::limits::MAX_FILE_TEXT;
@@ -9,7 +8,7 @@ use crate::lang::{either, tr};
 use crate::text::{file_line, fold, one_line, person};
 use crate::work::{Scope, Work};
 
-/// The most bytes of a file written into one answer.
+/// Max file bytes per answer.
 const PART: usize = 18_000;
 
 pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
@@ -90,8 +89,7 @@ fn listed(files: &[String]) -> String {
     all.join(", ")
 }
 
-/// The file `given` names: its number from 1, its name as answers write it (whole, or its start before
-/// …), or the first one.
+/// File by 1-based number or name (whole or truncated with …), else the first.
 fn pick(files: &[String], given: Option<&str>, name: &str) -> Result<usize, String> {
     let Some(given) = given else {
         return Ok(0);
@@ -136,9 +134,8 @@ fn pick(files: &[String], given: Option<&str>, name: &str) -> Result<usize, Stri
     }
 }
 
-/// The lines of `text` that fit into `room` bytes, each in «», and how many characters of `text` they
-/// are. A line cut, by the room or by the end of the part, has … after it, and the next part goes on
-/// from where it was cut; while more is to come, a cut line at the end is left whole for the next part.
+/// Lines of `text` fitting in `room` bytes, in «», and the chars consumed. A cut line ends with … and
+/// resumes in the next part; if more follows, a trailing partial line is deferred.
 fn lines_of(text: &str, room: usize, more: bool) -> (String, u32) {
     let (mut out, mut taken) = (String::new(), 0usize);
     for line in text.split_inclusive('\n') {
@@ -147,11 +144,11 @@ fn lines_of(text: &str, room: usize, more: bool) -> (String, u32) {
             break;
         }
         let own = line.trim_end_matches(['\n', '\r']);
-        // The spaces at the end of a whole line show nothing; those of a part of one are of the line.
+        // Trim trailing spaces of whole lines only.
         let written = file_line(if whole { own.trim_end() } else { own });
         if out.len() + written.len() + 8 > room {
             if out.is_empty() {
-                // As much of it as fits: no character is longer written.
+                // Upper bound: written chars are never longer.
                 let mut bytes = 0;
                 let head: String = own
                     .chars()
@@ -178,7 +175,7 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Why Mostik did not give a file, in the language of the call where its words are known.
+/// Mostik's refusal, localized when recognized.
 fn not_read(why: &str) -> String {
     if why.starts_with("not a text file") {
         either(

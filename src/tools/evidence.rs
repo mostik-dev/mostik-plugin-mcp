@@ -1,5 +1,4 @@
-//! `check_evidence`: whether what an agent is about to write down was written, by whom and when, and
-//! whether something read after it may take it back.
+//! `check_evidence`: verifies quote, author and time, and whether later messages may retract it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,19 +10,19 @@ use crate::refs::Ref;
 use crate::text::{Words, fold, one_line, person, word_char};
 use crate::work::{Scope, Work, merged};
 
-/// The requests of one call: reads only.
+/// Request budget, reads only.
 const READS: usize = 8;
-/// The most later messages shown that may take an item back.
+/// Max later messages shown per item.
 const MAX_BACK: usize = 3;
 
-/// A chat, or a thread of it.
+/// A chat or one of its threads.
 type Place = (String, Option<u64>);
 
 /// What was read of a place.
 #[derive(Default)]
 struct Read {
     messages: Vec<MessageView>,
-    /// The stretches of time read whole.
+    /// Fully read time ranges.
     spans: Vec<(u64, u64)>,
 }
 
@@ -38,7 +37,7 @@ impl Read {
         self.spans.iter().any(|&(a, b)| (a..=b).contains(&ts))
     }
 
-    /// Whether all that came after `ts` was read.
+    /// Whether everything after `ts` was read.
     fn read_after(&self, ts: u64) -> bool {
         let mut at = ts;
         for &(a, b) in &self.spans {
@@ -50,8 +49,8 @@ impl Read {
     }
 }
 
-/// The ref, the quote and the author of an item: a quote may have a | of its own, written \| or any
-/// between the first and the last.
+/// Splits an item into ref, quote and author. A `|` in the quote is `\|`, or anything between the first
+/// and last `|`.
 fn parts(item: &str) -> (&str, String, &str) {
     let bars: Vec<usize> = item
         .match_indices('|')
@@ -87,7 +86,7 @@ pub fn check(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         .into());
     }
     work.allow(READS);
-    // A page serves every item it has, so places are read from their oldest item on.
+    // A page serves all items: read places from their oldest item.
     let mut refs: Vec<&Ref> = items.iter().filter_map(|(_, r, _, _)| r.as_ref().ok()).collect();
     refs.sort_by_key(|r| r.ts);
     let mut places: BTreeMap<Place, Read> = BTreeMap::new();
@@ -211,8 +210,7 @@ pub fn check(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     Ok(work.finish(head + &out, &scope, &[note]))
 }
 
-/// Reads the place of `r` from it on: a chat after it, a thread from its end and, when `r` is older than
-/// that page, the page of `r`.
+/// Reads from `r` on: a chat forward; a thread from its end, plus the page of `r` if older.
 fn read_place(work: &mut Work, r: &Ref, read: &mut Read) -> Result<(), String> {
     let refused = || either("не прочиталось", "could not be read").to_owned();
     match r.thread {
@@ -236,7 +234,7 @@ fn read_place(work: &mut Work, r: &Ref, read: &mut Read) -> Result<(), String> {
     Ok(())
 }
 
-/// What was read after `m` that may take it back: those with words of it first, then the latest.
+/// Later messages that may retract `m`: word overlap first, then latest.
 fn taken_back(work: &Work, m: &MessageView, quote: &str, read: &Read) -> String {
     let about = stems(if quote.is_empty() { &m.text } else { quote });
     let mut back: Vec<(bool, &MessageView)> = read
@@ -296,7 +294,7 @@ fn unchecked(why: &str) -> String {
     tr!("НЕ ПРОВЕРЕНО, {why}\n", "NOT CHECKED, {why}\n")
 }
 
-/// What `m` says itself.
+/// `m`'s own text.
 fn own_text(m: &MessageView) -> String {
     let text = match m.text.trim().is_empty() {
         true => either("(без своего текста)", "(no text of its own)").to_owned(),
@@ -311,7 +309,7 @@ fn own_text(m: &MessageView) -> String {
     }
 }
 
-/// The stems of the words of `s` that say something.
+/// Stems of meaningful words.
 fn stems(s: &str) -> BTreeSet<String> {
     let s: String = s.chars().take(2000).collect();
     Words::of(&s)
@@ -328,9 +326,8 @@ enum Named {
     No,
 }
 
-/// Whether `claimed` names the author `said`: whole, by the same words and signs in any order, or only
-/// by words before a bracket of it. A name may go on with anything, a date or someone else's words: a part
-/// of it is not the author.
+/// Whether `claimed` names author `said`: whole, same words and signs in any order, or the part before a
+/// bracket. Names may contain dates or others' words, so a fragment does not count.
 fn named(said: &str, claimed: &str) -> Named {
     if claimed.is_empty() {
         return Named::Whole;
@@ -354,7 +351,7 @@ fn named(said: &str, claimed: &str) -> Named {
     }
 }
 
-/// The words and signs of a name, sorted.
+/// Words and signs of a name, sorted.
 fn name_parts(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut inside = false;
@@ -373,22 +370,22 @@ fn name_parts(s: &str) -> Vec<String> {
 
 #[derive(Debug, PartialEq)]
 enum Quoted {
-    /// The author's own words, case, spaces, kinds of quotes, brackets and dashes aside.
+    /// Author's own words, ignoring case, spaces, quote, bracket and dash styles.
     Exactly,
-    /// Someone else's, quoted or forwarded in it: whose.
+    /// Someone else's quoted or forwarded text.
     Others(String),
-    /// All its words are there, in some form and order.
+    /// All words present, any form and order.
     Loosely,
     Not,
 }
 
 fn quoted(m: &MessageView, quote: &str) -> Quoted {
-    // An answer marks with … where it cut, at either end.
+    // Answers mark cuts with … at either end.
     let want = plain(quote.trim().trim_matches('…'));
     if want.is_empty() {
         return Quoted::Not;
     }
-    // A quote cut at its end may end inside a word.
+    // A cut quote may end mid-word.
     let cut = quote.trim_end().ends_with('…');
     let said = |text: &str| readings(text).iter().any(|t| has(t, &want, cut));
     if said(&m.text) {
@@ -405,14 +402,14 @@ fn quoted(m: &MessageView, quote: &str) -> Quoted {
     }
 }
 
-/// `text` as a quote may have it: its lines joined as answers join them, and with spaces.
+/// `text` with lines joined as answers do, and with spaces.
 fn readings(text: &str) -> [String; 2] {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     [plain(&lines.join(" / ")), plain(text)]
 }
 
-/// Whether `text` has `want` as whole words: «10 дней» are not in «110 дней», nor «5 млн» in «1.5 млн», nor
-/// `role=admin` in `role=admin_readonly`.
+/// Whole-word containment: «10 дней» is not in «110 дней», «5 млн» not in «1.5 млн»,
+/// `role=admin` not in `role=admin_readonly`.
 fn has(text: &str, want: &str, cut: bool) -> bool {
     let word = |c: Option<char>| c.is_some_and(word_char);
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
@@ -428,7 +425,7 @@ fn has(text: &str, want: &str, cut: bool) -> bool {
     })
 }
 
-/// `s` as quotes are compared: folded, one space, the signs answers write otherwise as they write them.
+/// Normalizes for comparison: folded, single spaces, signs as answers write them.
 fn plain(s: &str) -> String {
     let same: String = fold(s)
         .chars()
@@ -541,7 +538,7 @@ mod tests {
         );
         assert!(out.contains("2. «") && out.contains("NOT FOUND"), "{out}");
         assert!(out.contains("{link:caaaaaa001:"), "{out}");
-        // A ref within what was read is not read again, though its message is gone.
+        // Already read refs are not re-read, even if deleted.
         assert_eq!(host.asked, ["after caaaaaa001"]);
     }
 }

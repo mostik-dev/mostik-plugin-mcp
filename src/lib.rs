@@ -1,7 +1,6 @@
-//! «MCP для агентов», «MCP for agents»: tools that let an AI agent read, wait for and write messages in the
-//! Telemost chats the user allowed. Mostik speaks MCP with the agent and calls the plugin with the checked
-//! arguments; the plugin reads chats only through Mostik, keeps nothing between calls and sends nothing
-//! itself: a message for a chat is an answer, and what becomes of it is Mostik's and the user's to decide.
+//! «MCP для агентов»: tools for an AI agent to read, wait for and write messages in the Telemost chats the user
+//! allowed. The plugin reads only through Mostik, keeps nothing between calls and sends nothing itself:
+//! a message is returned as an answer, and Mostik and the user decide what happens to it.
 
 mod artifact;
 mod cues;
@@ -22,7 +21,7 @@ pub use manifest::manifest;
 use time::Now;
 use work::Host;
 
-/// Mostik itself.
+/// Mostik.
 struct Mostik;
 
 impl Host for Mostik {

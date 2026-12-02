@@ -1,5 +1,4 @@
-//! `search_messages`: messages with some words, as Mostik's search finds them: for what is known to be
-//! written, a phrase, a name, an error. A topic is found by `find_discussions`.
+//! `search_messages`: Mostik search for a known phrase, name or error. For topics use `find_discussions`.
 
 use mostik_plugin_api::limits::MAX_QUERY;
 use mostik_plugin_api::{MessageView, ToolArgs};
@@ -10,7 +9,7 @@ use crate::text::one_line;
 use crate::work::{MAX_ANSWER, Show, Work, merged};
 
 pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
-    // As the agent wrote it, on one line: the answer quotes it, the server gets it.
+    // Sent as written, quoted in the answer.
     let query: String = args
         .text("query")
         .unwrap_or_default()
@@ -32,7 +31,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     }
     let mut list = merged([found]);
     list.retain(|m| scope.has(m));
-    // The newest of all the chats.
+    // Newest across all chats.
     let over = list.len().saturating_sub(limit(args, 20));
     list.drain(..over);
     let shown = one_line(&query, MAX_QUERY);
@@ -48,7 +47,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             work.now.zone()
         ),
     };
-    // The chat with the newest first.
+    // Chat with the newest hit first.
     let mut chats: Vec<(String, Vec<MessageView>)> = Vec::new();
     for m in list.into_iter().rev() {
         match chats.iter_mut().find(|(id, _)| *id == m.chat) {
@@ -59,7 +58,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let n = chats.len();
     for (i, (id, of)) in chats.iter().enumerate() {
         out += &format!("\n«{}»\n", work.chats.title(id));
-        // Each chat has its share of what room is left.
+        // Each chat gets a share of the room.
         let room = MAX_ANSWER.saturating_sub(out.len()) / (n - i);
         work.listing(
             &mut out,
@@ -102,7 +101,7 @@ mod tests {
             "{out}"
         );
         assert_eq!(host.asked, ["search возврат"]);
-        // What the agent wrote goes to the server as it is, and is quoted without marks.
+        // Sent raw, quoted without markup.
         let mut host = team();
         let out = call(
             &mut host,

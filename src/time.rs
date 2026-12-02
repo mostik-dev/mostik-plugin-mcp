@@ -1,4 +1,4 @@
-//! Times as answers write them and agents give them. The plugin knows no zone but the offset of the call.
+//! Time formatting and parsing. Only the call's UTC offset is known.
 
 use mostik_plugin_api::Clock;
 
@@ -9,7 +9,7 @@ pub const MINUTE: u64 = 60_000_000;
 pub const HOUR: u64 = 60 * MINUTE;
 pub const DAY: u64 = 24 * HOUR;
 
-/// The date of day `days` since 1970-01-01 (Howard Hinnant's algorithm).
+/// Date from days since 1970-01-01 (Howard Hinnant's algorithm).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -22,7 +22,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// The day since 1970-01-01 of a date.
+/// Days since 1970-01-01.
 fn days_of(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
@@ -31,7 +31,7 @@ fn days_of(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-/// The time of a call in the user's zone.
+/// Call time in the user's zone.
 #[derive(Debug, Clone, Copy)]
 pub struct Now(pub Clock);
 
@@ -44,18 +44,18 @@ impl Now {
         i64::from(self.0.utc_offset_min) * 60
     }
 
-    /// Local seconds since 1970 of `ts`.
+    /// Local seconds since 1970.
     fn local(self, ts: u64) -> i64 {
         (ts / 1_000_000) as i64 + self.offset()
     }
 
-    /// The local date: `28.11.2026`, in English `2026-11-28`; [`Now::parse`] reads both.
+    /// Local date: `28.11.2026` or `2026-11-28`; [`Now::parse`] reads both.
     pub fn date(self, ts: u64) -> String {
         let (y, m, d) = civil(self.local(ts).div_euclid(86_400));
         tr!("{d:02}.{m:02}.{y}", "{y}-{m:02}-{d:02}")
     }
 
-    /// The local time: `14:05`.
+    /// Local time `14:05`.
     pub fn time(self, ts: u64) -> String {
         let s = self.local(ts).rem_euclid(86_400);
         format!("{:02}:{:02}", s / 3600, s / 60 % 60)
@@ -65,7 +65,7 @@ impl Now {
         format!("{} {}", self.date(ts), self.time(ts))
     }
 
-    /// A time exactly, as [`Now::parse`] reads it back: `2026-11-28T14:05:30.000001` of the user's zone.
+    /// Exact local time, parseable by [`Now::parse`]: `2026-11-28T14:05:30.000001`.
     pub fn exact(self, ts: u64) -> String {
         let local = self.local(ts);
         let (y, m, d) = civil(local.div_euclid(86_400));
@@ -79,14 +79,14 @@ impl Now {
         )
     }
 
-    /// The user's zone: `UTC+03:00`.
+    /// `UTC+03:00`.
     pub fn zone(self) -> String {
         let o = self.0.utc_offset_min;
         let sign = if o < 0 { '-' } else { '+' };
         format!("UTC{sign}{:02}:{:02}", o.unsigned_abs() / 60, o.unsigned_abs() % 60)
     }
 
-    /// How long ago, in one unit.
+    /// Age in a single unit.
     pub fn ago(self, ts: u64) -> String {
         match self.0.ts.saturating_sub(ts) {
             d if d < MINUTE => either("только что", "just now").into(),
@@ -99,11 +99,10 @@ impl Now {
         }
     }
 
-    /// A time as agents write it: `24h`, `7d`, `3w`, `today`, `yesterday`, `now` (and the same in
-    /// Russian), `2026-11-28`, `28.11.2026`, `2026-11-28T14:05[:30[.5]][Z|+03:00]`, or as answers write
-    /// it. A date is its start, or for `end` the start of the next day.
+    /// Parses `24h`, `7d`, `3w`, `today`, `yesterday`, `now` (also Russian), `2026-11-28`, `28.11.2026`,
+    /// `2026-11-28T14:05[:30[.5]][Z|+03:00]` and answer formats. A date means its start; with `end`, the next day.
     pub fn parse(self, s: &str, end: bool) -> Result<u64, String> {
-        // As an answer has it at the end of a sentence.
+        // Allow a trailing period.
         let bare = s.trim().trim_end_matches(['.', ',', ';']);
         self.read(&bare.to_lowercase(), end).ok_or_else(|| {
             tr!(
@@ -149,14 +148,14 @@ impl Now {
             return None;
         };
         let days = days_of(year, month, day);
-        // Not a day its month does not have.
+        // Reject nonexistent days.
         if !(1970..=9999).contains(&year) || civil(days) != (year, month, day) {
             return None;
         }
         let Some(clock) = clock else {
             return day_at(days);
         };
-        // The user's zone, unless it names its own: Z, +03:00, -01:30.
+        // User's zone unless given: Z, +03:00, -01:30.
         let (clock, zone) = match clock.strip_suffix('z') {
             Some(clock) => (clock, Some(0)),
             None => match clock.rfind(['+', '-']) {
@@ -180,7 +179,7 @@ impl Now {
     }
 }
 
-/// `14:05`, `14:05:30`, `14:05:30.5`: hours, minutes, seconds and microseconds.
+/// `14:05[:30[.5]]` as hours, minutes, seconds, microseconds.
 fn clock_of(s: &str) -> Option<(i64, i64, i64, u64)> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let two = |s: &str| (digits(s) && s.len() <= 2).then(|| s.parse::<i64>().ok()).flatten();
@@ -205,7 +204,7 @@ mod tests {
     use super::*;
     use mostik_plugin_api::{Lang, guest::in_lang};
 
-    // 2026-12-01 02:30 in Moscow.
+    // 2026-12-01 02:30 Moscow.
     const NOW: u64 = 1_796_081_400_000_000;
 
     fn now() -> Now {
@@ -291,7 +290,7 @@ mod tests {
         ] {
             assert!(now().parse(bad, false).is_err(), "{bad}");
         }
-        // The same is read the same whatever the language, and an answer's own time can be given back.
+        // Same result in either language; answer times round-trip.
         for s in ["вчера", "yesterday", "28.11.2026", "2026-11-28T14:05", "7d"] {
             let [ru, en] = Lang::ALL.map(|l| in_lang(l, || now().parse(s, false)));
             assert!(ru.is_ok() && ru == en, "{s}");

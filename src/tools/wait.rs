@@ -1,6 +1,5 @@
-//! `wait_for_messages`: new messages as they are written, for an agent that acts when something is said.
-//! Mostik waits, not the plugin; it hears only while it runs and is connected, and says when it may have
-//! missed some.
+//! `wait_for_messages`: new messages as they arrive. Mostik does the waiting; it hears only while running
+//! and connected, and reports possible gaps.
 
 use mostik_plugin_api::guest::Answer;
 use mostik_plugin_api::limits::MAX_AWAIT;
@@ -25,13 +24,13 @@ pub fn begin(work: &mut Work, args: &ToolArgs) -> Result<Answer, String> {
         }
         chats = vec![r.chat.clone()];
     }
-    // What has a term of the first group has a part of one of its words; the rest is told when it came.
+    // Prefilter by a word fragment of the first group; full matching happens on arrival.
     let groups = terms(args, false)?;
     let any_of = groups
         .first()
         .and_then(|g| g.iter().map(|t| t.part()).collect::<Option<Vec<_>>>())
         .unwrap_or_default();
-    // A name as Mostik compares it, without the quotes an answer puts around it.
+    // Name as Mostik compares it, without answer quotes.
     let author = args.text("author").map(|a| {
         a.strip_prefix('«')
             .and_then(|s| s.strip_suffix('»'))

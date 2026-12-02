@@ -1,5 +1,4 @@
-//! One call of a tool: what it reads through Mostik within its share of requests, how it writes messages
-//! into the answer, and what it has to say it did not look at.
+//! One tool call: reads within its request budget, message formatting and the coverage report.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +13,8 @@ use crate::refs::{Chats, Ref};
 use crate::text::{cut_line, fold, one_line, person};
 use crate::time::{MINUTE, Now};
 
-/// What Mostik does for the plugin. Every call but `chats` may cost a request to Telemost, which Mostik
-/// limits for all plugins together. Pages come newest first.
+/// Mostik's API for the plugin. All calls but `chats` may cost a Telemost request, limited across
+/// all plugins. Pages are newest first.
 pub trait Host {
     fn chats(&mut self) -> Result<Vec<ChatView>, String>;
     fn history(&mut self, chat: &str, before: Option<u64>, limit: u16) -> Result<Page, String>;
@@ -34,68 +33,66 @@ pub trait Host {
     ) -> Result<FilePart, String>;
 }
 
-/// The body of an answer, in bytes of UTF-8 (two a Cyrillic letter): some seven thousand tokens. The
-/// answer is cut to [`MOST`] whatever a tool wrote, and the coverage comes after it.
+/// Answer body limit in UTF-8 bytes (~7k tokens). Cut to [`MOST`]; coverage follows.
 pub const MAX_ANSWER: usize = 22_000;
 const MOST: usize = 30_000;
 
-/// A page of messages, as Mostik gives at most.
+/// Max page size in Mostik.
 pub const PAGE: u16 = 50;
 
-/// Requests to Telemost one call makes at most: Mostik lets a tool call make 14, and some twenty a minute
-/// for all that plugins do, so a call keeps to fewer.
+/// Requests per call. Mostik allows 14 per call and ~20 a minute for all plugins.
 pub const REQUESTS: usize = 10;
 
-/// The most requests of one search (Mostik's limit: a chat past it is not searched).
+/// Max requests per search (Mostik skips chats beyond it).
 const PER_SEARCH: usize = 6;
 
-/// The most chats one call looks at.
+/// Max chats per call.
 pub const MAX_CHATS: usize = 4 * MAX_SEARCH_CHATS;
 
-/// From how many chats on Mostik searches them with the rest of their organization, the newest first.
+/// From this many chats Mostik searches them via their organization.
 const TOGETHER: usize = 3;
 
-/// Parts one discussion in a chat without threads from the next: about what parts talks in team chats.
+/// Pause that splits discussions in a chat without threads.
 pub const EPISODE_GAP: u64 = 25 * MINUTE;
 
-/// The longest line of a message with what it forwards.
+/// Max line length of a message with forwards.
 const MAX_LINE: usize = 2_600;
 
-/// What tells a message from another.
+/// Message identity.
 pub type Key = (String, Option<u64>, u64);
 
 pub fn key(m: &MessageView) -> Key {
     (m.chat.clone(), m.thread, m.ts)
 }
 
-/// The thread a message is of: its own when it has replies.
+/// The thread of a message: its own if it has replies.
 pub fn thread_of(m: &MessageView) -> Option<u64> {
     m.thread.or((m.replies > 0).then_some(m.ts))
 }
 
-/// Whether `m` is the message of `k`, without making a key of it.
+/// Same as comparing keys, without building one.
 pub fn is(m: &MessageView, k: &Key) -> bool {
     m.ts == k.2 && m.thread == k.1 && m.chat == k.0
 }
 
-/// The messages of all the lists, each once (as the first list has it), oldest first.
+/// Merge lists without duplicates (first list wins), oldest first.
 pub fn merged(lists: impl IntoIterator<Item = Vec<MessageView>>) -> Vec<MessageView> {
     let mut out: Vec<MessageView> = lists.into_iter().flatten().collect();
-    // Stable: of the same message, the one of the earlier list stays first.
+    // Stable sort keeps the earlier list's copy first.
     out.sort_by(|a, b| (a.ts, a.thread, &a.chat).cmp(&(b.ts, b.thread, &b.chat)));
     out.dedup_by(|a, b| a.ts == b.ts && a.thread == b.thread && a.chat == b.chat);
     out
 }
 
-/// The messages a call is about: of which chats, of when, by whom.
+/// Chats, period and author of a call.
 #[derive(Debug, Clone, Default)]
 pub struct Scope {
     pub chats: Vec<String>,
-    /// How many chats more were asked for than one call looks at.
+    /// Chats over the per-call limit.
     pub over: usize,
     pub since: Option<u64>,
     pub until: Option<u64>,
-    /// A part of the author's name, folded as [`Scope::author`] makes it.
+    /// Author name part, folded by [`Scope::author`].
     pub author: Option<String>,
 }
 
@@ -109,7 +106,7 @@ impl Scope {
                 .is_none_or(|a| Self::author(&m.author).contains(a.as_str()))
     }
 
-    /// A name, or a part of one, as it is compared: an agent gives one as an answer wrote it.
+    /// Name part as compared; agents pass it as an answer showed it.
     pub fn author(name: &str) -> String {
         let name = name.trim();
         let bare = name.strip_prefix('«').and_then(|s| s.strip_suffix('»')).unwrap_or(name);
@@ -117,47 +114,47 @@ impl Scope {
     }
 }
 
-/// How a list of messages is written.
+/// Message list format.
 #[derive(Clone, Copy, Default)]
 pub struct Show<'a> {
-    /// The most characters of a text.
+    /// Max chars per text.
     pub cut: usize,
-    /// The most bytes of all.
+    /// Max total bytes.
     pub room: usize,
-    /// The message shown in any case, with those around it.
+    /// A message always shown, with its neighbours.
     pub must: Option<&'a Key>,
-    /// Before the first message of these times on, some were not read.
+    /// Messages before these times were not read.
     pub gaps: &'a [u64],
 }
 
 pub struct Work<'a> {
     host: &'a mut dyn Host,
-    /// The chats it may read, those it may write in, and all granted.
+    /// Readable chats, writable ones, and all granted.
     pub chats: Chats,
     pub writable: Chats,
     pub all: Chats,
     pub now: Now,
-    /// Requests left, and how many of them searches leave for reads.
+    /// Requests left, and how many are reserved for reads.
     left: usize,
     kept: usize,
-    /// The searches made, with how many messages each found, `None` for one refused.
+    /// Searches with hit counts; `None` if refused.
     searches: Vec<(String, Option<usize>)>,
-    /// Chats read or searched; searched by some search; left out of some search.
+    /// Chats read or searched; searched; skipped by search.
     looked: BTreeSet<String>,
     searched: BTreeSet<String>,
     failed: BTreeSet<String>,
-    /// The queries the server gave only the newest matches for.
+    /// Queries truncated by the server to the newest.
     partial: Vec<String>,
-    /// What Mostik refused, in its words.
+    /// Mostik refusals, verbatim.
     troubles: Vec<String>,
-    /// What of the messages read cannot be read here, each counted once.
+    /// Unreadable content, counted once.
     counted: BTreeSet<Key>,
     voice: usize,
     files: usize,
     foreign: usize,
-    /// Telemost's notes of calls (a start or an end) in the chats read: what is said on one is not in the chat.
+    /// Call start/end notes: what was said on calls is not in the chat.
     calls: BTreeSet<(String, u64)>,
-    /// The cues of the messages seen, each looked for once: a message is written and weighed more than once.
+    /// Cached cues: messages are written and weighed repeatedly.
     cued: RefCell<BTreeMap<Key, Vec<Cue>>>,
 }
 
@@ -187,12 +184,12 @@ impl<'a> Work<'a> {
         })
     }
 
-    /// Lets this call make `n` requests in all.
+    /// Sets the call's request budget to `n`.
     pub fn allow(&mut self, n: usize) {
         self.left = n;
     }
 
-    /// Keeps `n` requests for reads: searches do not take them.
+    /// Reserves `n` requests for reads.
     pub fn keep_for_reads(&mut self, n: usize) {
         self.kept = n;
     }
@@ -215,17 +212,17 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Whether something was asked of Mostik and nothing was read.
+    /// Something was requested but nothing read.
     pub fn read_nothing(&self) -> bool {
         self.looked.is_empty() && !self.troubles.is_empty()
     }
 
-    /// Whether searches were made and Mostik answered none.
+    /// All searches failed.
     pub fn all_refused(&self) -> bool {
         !self.searches.is_empty() && self.searches.iter().all(|(_, n)| n.is_none())
     }
 
-    /// Notes what of `list` cannot be read and when there were calls; leaves out notes of the chat.
+    /// Records unreadable content and calls; drops service notes.
     fn noted(&mut self, mut list: Vec<MessageView>) -> Vec<MessageView> {
         for m in list.iter().filter(|m| m.kind.as_deref() == Some("call")) {
             self.calls.insert((m.chat.clone(), m.ts));
@@ -245,7 +242,7 @@ impl<'a> Work<'a> {
         list
     }
 
-    /// One read, if the call has a request left.
+    /// One read, if budget allows.
     fn read(&mut self, chat: &str, read: impl FnOnce(&mut dyn Host) -> Result<Page, String>) -> Option<Page> {
         self.spend(1).ok()?;
         match read(&mut *self.host) {
@@ -264,22 +261,22 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Up to `limit` messages of a chat, newest first, older than `before`.
+    /// Up to `limit` messages before `before`, newest first.
     pub fn history(&mut self, chat: &str, before: Option<u64>, limit: u16) -> Option<Page> {
         self.read(chat, |h| h.history(chat, before, limit))
     }
 
-    /// The first `limit` messages of a chat after `after`.
+    /// The first `limit` messages after `after`.
     pub fn after(&mut self, chat: &str, after: u64, limit: u16) -> Option<Page> {
         self.read(chat, |h| h.after(chat, after, limit))
     }
 
-    /// A page of replies of a thread, newest first, older than `before`.
+    /// A page of thread replies before `before`, newest first.
     pub fn thread(&mut self, chat: &str, thread: u64, before: Option<u64>, limit: u16) -> Option<Page> {
         self.read(chat, |h| h.thread(chat, thread, before, limit))
     }
 
-    /// Message `at`, `None` when it is no longer there: one read, as Mostik reads it for a file of it.
+    /// Message `at`, `None` if gone. One read.
     pub fn message_at(&mut self, at: &Ref) -> Result<Option<MessageView>, String> {
         let before = Some(at.ts.saturating_add(1));
         let page = match at.thread {
@@ -293,7 +290,7 @@ impl<'a> Work<'a> {
             .find(|m| m.ts == at.ts && m.thread == at.thread))
     }
 
-    /// Takes `n` requests of the call, or says it has none left.
+    /// Spends `n` requests or fails.
     fn spend(&mut self, n: usize) -> Result<(), String> {
         if self.left < n {
             let why: String = either("запросы этого вызова исчерпаны", "the requests of this call are spent").into();
@@ -309,16 +306,15 @@ impl<'a> Work<'a> {
         self.host.members(chat)
     }
 
-    /// A part of a file: Mostik reads the message again and the file, two requests.
+    /// Two requests: the message, then the file.
     pub fn file(&mut self, at: &Ref, file: u16, offset: u32, limit: u32) -> Result<FilePart, String> {
         self.spend(2)?;
         self.host.file(&at.chat, at.thread, at.ts, file, offset, limit)
     }
 
-    /// What a search of `chats` costs: a direct chat one request, chats of a group together one when there
-    /// are three or more (Mostik searches their organization), else one each. The plugin does not know the
-    /// organizations: chats of several cost more, and Mostik then leaves those past its six requests
-    /// unsearched and says so, which the coverage tells.
+    /// Search cost: one request per direct chat; 3+ group chats cost one (searched via organization),
+    /// else one each. Organizations are unknown here: with several, Mostik skips chats past six requests
+    /// and the coverage says so.
     fn cost(&self, chats: &[String]) -> usize {
         let direct = chats
             .iter()
@@ -328,7 +324,7 @@ impl<'a> Work<'a> {
         direct + if group >= TOGETHER { 1 } else { group }
     }
 
-    /// `chats` in searches Mostik makes whole: ten chats and six requests at most each.
+    /// `chats` in batches Mostik searches fully: 10 chats, 6 requests.
     fn portions(&self, chats: &[String]) -> Vec<Vec<String>> {
         let direct = |c: &&String| self.chats.get(c).is_some_and(|c| c.direct);
         let (direct, group): (Vec<&String>, Vec<&String>) = chats.iter().partition(direct);
@@ -348,13 +344,13 @@ impl<'a> Work<'a> {
         out
     }
 
-    /// How many queries over `chats` the call has requests for, past those kept for reads.
+    /// Queries affordable beyond the read reserve.
     pub fn queries_for(&self, chats: &[String]) -> usize {
         let cost: usize = self.portions(chats).iter().map(|p| self.cost(p)).sum();
         self.left.saturating_sub(self.kept) / cost.max(1)
     }
 
-    /// The messages the server finds for `query` in `chats`, as far as the call has requests.
+    /// Server search for `query` in `chats`, within budget.
     pub fn search(&mut self, chats: &[String], query: &str) -> Vec<MessageView> {
         let (mut list, mut answered) = (Vec::new(), false);
         let mut failed = BTreeSet::new();
@@ -385,7 +381,7 @@ impl<'a> Work<'a> {
                 }
             }
         }
-        // A search refused whole is told as not done; its chats are not unsearched for it.
+        // A refused search does not mark its chats as skipped.
         if answered {
             self.failed.extend(failed);
         }
@@ -393,7 +389,7 @@ impl<'a> Work<'a> {
         list
     }
 
-    /// The cues of `m`, at most `max`, a question last (see [`cues`]).
+    /// Up to `max` cues of `m`, question last (see [`cues`]).
     pub fn cues(&self, m: &MessageView, max: usize) -> Vec<Cue> {
         let mut cued = self.cued.borrow_mut();
         let all = cued.entry(key(m)).or_insert_with(|| cues(&m.text, usize::MAX));
@@ -409,7 +405,7 @@ impl<'a> Work<'a> {
         self.cues(m, usize::MAX).contains(&Cue::Question)
     }
 
-    /// A message on one line: its ref, time, author and what it says.
+    /// One line: ref, time, author, content.
     pub fn line(&self, m: &MessageView, cut: usize, with_cues: bool) -> String {
         let mut out = format!(
             "[{}] {} {}: {}",
@@ -426,7 +422,7 @@ impl<'a> Work<'a> {
         out
     }
 
-    /// What a message says and has. All that people wrote is in «», which no text of theirs has.
+    /// Message content. User text is in «», which it cannot contain.
     pub fn body(&self, m: &MessageView, cut: usize) -> String {
         let whole = cut == usize::MAX;
         let mut out = String::new();
@@ -501,7 +497,7 @@ impl<'a> Work<'a> {
         }
         for r in m.reactions.iter().take(6) {
             let emoji = one_line(&r.emoji, 12);
-            // One of letters is a name, which could read as a mark.
+            // Letters only: could pass for a mark.
             marks.push(match emoji.contains(char::is_alphabetic) {
                 true => format!("«{emoji}» {}", r.count),
                 false => format!("{emoji}{}", r.count),
@@ -517,7 +513,7 @@ impl<'a> Work<'a> {
         out.trim().to_owned()
     }
 
-    /// A message without what it forwards and its files, which may be long: only how many there are.
+    /// Forwards and files as counts only.
     pub fn brief(&self, m: &MessageView, cut: usize) -> String {
         let own = MessageView {
             forwarded: Vec::new(),
@@ -542,9 +538,8 @@ impl<'a> Work<'a> {
         out
     }
 
-    /// Writes `list` (oldest first) under its dates in up to `room` bytes: the one that must be there with
-    /// those around it, then the latest. A long message is cut rather than left out; each run left out
-    /// is marked where it was, so no two lines stand together that were not said so. Gives those left out.
+    /// Writes `list` (oldest first) by date within `room` bytes: the required message with neighbours, then
+    /// the latest. Long messages are cut rather than dropped; gaps are marked in place. Returns the dropped.
     pub fn listing(&self, out: &mut String, list: &[MessageView], show: Show) -> Vec<MessageView> {
         const DATE: usize = 24;
         let Show { cut, room, must, gaps } = show;
@@ -568,7 +563,7 @@ impl<'a> Work<'a> {
             };
             let mut left = room;
             if let Some(at) = must.and_then(|k| list.iter().position(|m| is(m, k))) {
-                // It and what is around it have half of the room, the latest the rest.
+                // Half the room for it and its neighbours, the rest for the latest.
                 let mut half = room / 2;
                 take(at, &mut half);
                 let (mut back, mut on) = (at.checked_sub(1), Some(at + 1).filter(|&i| i < list.len()));
@@ -590,7 +585,7 @@ impl<'a> Work<'a> {
         let (mut date, mut off, mut run) = (String::new(), Vec::new(), Vec::<&MessageView>::new());
         for (i, m) in list.iter().enumerate() {
             let gap = i > 0 && gaps.iter().any(|&at| list[i - 1].ts < at && at <= m.ts);
-            // What was left out before is marked before what was not read after it.
+            // Dropped mark goes before the unread mark.
             if !run.is_empty() && (shown[i] || gap) {
                 out.push_str(&self.left_out(&run));
                 off.extend(run.drain(..).cloned());
@@ -623,7 +618,7 @@ impl<'a> Work<'a> {
         off
     }
 
-    /// The mark in place of messages in a row that did not fit.
+    /// Mark for a run of dropped messages.
     fn left_out(&self, run: &[&MessageView]) -> String {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {
             return String::new();
@@ -644,7 +639,7 @@ impl<'a> Work<'a> {
         )
     }
 
-    /// The notes of calls in `chat` between two messages, a line a day.
+    /// Call notes between two messages, one line per day.
     fn calls_between(&self, out: &mut String, date: &mut String, chat: &str, from: u64, to: u64) {
         if to <= from + 1 {
             return;
@@ -670,7 +665,7 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// The calls seen in the chats and the period of `scope`, the latest.
+    /// Latest calls within scope.
     fn calls_of(&self, scope: &Scope) -> String {
         const MOST: usize = 6;
         let mut calls: Vec<&(String, u64)> = self
@@ -705,9 +700,9 @@ impl<'a> Work<'a> {
         )
     }
 
-    /// What was looked at and what was not, so that what was not found is not taken for what was not said.
+    /// Coverage: what was and was not looked at.
     fn coverage(&self, scope: &Scope, notes: &[String]) -> String {
-        // Many chats are named by alias: an agent may give them back.
+        // By alias when many: the agent can pass them back.
         let names = |ids: Vec<&String>| {
             let many = ids.len() > 12;
             let name = |id: &&String| match many {
@@ -845,7 +840,7 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// The answer: `out`, cut where it got too long, and the coverage.
+    /// The answer, truncated if too long, plus coverage.
     pub fn finish(&self, mut out: String, scope: &Scope, notes: &[String]) -> String {
         if out.len() > MOST {
             cut_at_line(&mut out, MOST);
@@ -855,20 +850,20 @@ impl<'a> Work<'a> {
             );
         }
         out += &self.coverage(scope, notes);
-        // Whatever the coverage says, the answer stays within what agents take whole.
+        // Hard cap, whatever the coverage says.
         if let Some((at, _)) = out.char_indices().nth(MAX_TOOL_TEXT - 100) {
             cut_at_line(&mut out, at);
         }
         out
     }
 
-    /// The ref of a thread by its message, to read it by.
+    /// Thread ref by its message.
     pub fn thread_ref(&self, chat: &str, thread: u64) -> String {
         self.chats.ref_of(chat, None, thread)
     }
 }
 
-/// `out` without what follows its last line break before `at` bytes, or cut at `at` when there is none.
+/// Cuts `out` at the last line break before `at`, else at `at`.
 fn cut_at_line(out: &mut String, at: usize) {
     let mut at = at.min(out.len());
     while !out.is_char_boundary(at) {
@@ -878,7 +873,7 @@ fn cut_at_line(out: &mut String, at: usize) {
     out.truncate(end);
 }
 
-/// The first `most` of names from chats, each in «», and how many more.
+/// Up to `most` names in «» and the count of the rest.
 pub fn quoted_list(list: &[String], most: usize, cut: usize) -> String {
     let shown: Vec<String> = list
         .iter()
@@ -888,7 +883,7 @@ pub fn quoted_list(list: &[String], most: usize, cut: usize) -> String {
     shown.join(", ") + &and_more(list.len() - shown.len())
 }
 
-/// The part of `list` (oldest first) from `from` to `to` without a long pause, and `side` more on each side.
+/// The run around `from..=to` without long pauses, plus `side` messages on each side.
 pub fn episode(list: &[MessageView], from: u64, to: u64, side: usize) -> Vec<MessageView> {
     let inside = |m: &MessageView| (from..=to).contains(&m.ts);
     let Some(first) = list.iter().position(inside) else {
@@ -902,7 +897,7 @@ pub fn episode(list: &[MessageView], from: u64, to: u64, side: usize) -> Vec<Mes
     while hi + 1 < list.len() && list[hi + 1].ts - list[hi].ts <= EPISODE_GAP {
         hi += 1;
     }
-    // Those beside it whatever the pause, and no talk they begin.
+    // Neighbours regardless of pauses, but not the talk they start.
     let (lo, hi) = (lo.saturating_sub(side), (hi + side).min(list.len() - 1));
     list[lo..=hi].to_vec()
 }
@@ -960,7 +955,7 @@ mod tests {
                 crate::refs::base36(m.ts)
             )
         );
-        // Each sign of the answer's own stands only where the answer put it.
+        // Markup signs appear only where the answer put them.
         assert_eq!(line.matches('{').count(), 1);
         assert_eq!(line.matches('«').count(), line.matches('»').count());
     }
@@ -1017,7 +1012,7 @@ mod tests {
         assert!(out.len() < 6000 + 200, "{}", out.len());
         assert!(out.contains(&work.chats.name(&list[10])) && out.contains(&work.chats.name(&list[59])));
         assert!(!off.is_empty() && off.len() < 60);
-        // Every message is there or in a mark, in order; the gap is marked where it is.
+        // Every message is shown or marked, in order.
         let marks: Vec<&str> = out.lines().filter(|l| l.starts_with('…')).collect();
         assert!(marks.iter().any(|l| l.starts_with("… NOT SHOWN")), "{out}");
         let gap = out.find("… NOT READ").unwrap();
@@ -1036,7 +1031,7 @@ mod tests {
         let messages: Vec<MessageView> = ids.iter().map(|c| said(c, 3, "А", "возврат денег")).collect();
         let mut host = Fake::new(chats, messages);
         let mut work = Work::new(&mut host, now()).unwrap();
-        // Four group chats cost one request, eight direct ones eight: in portions of six requests at most.
+        // 4 group chats cost 1, 8 direct cost 8: batches of at most 6 requests.
         assert_eq!(
             work.portions(&ids).iter().map(|p| work.cost(p)).collect::<Vec<_>>(),
             [6, 3]

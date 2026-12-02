@@ -1,6 +1,5 @@
-//! `find_discussions` and `read_discussion`: what people said on one occasion, a thread or messages of a
-//! chat close in time. The reply that decides often has none of the words looked for, so it is
-//! discussions that are found, not messages.
+//! `find_discussions`, `read_discussion`: a thread, or chat messages close in time. Whole discussions are
+//! found, since the deciding reply often lacks the search words.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,19 +11,19 @@ use crate::refs::Ref;
 use crate::text::{Group, Matcher, groups_text, person};
 use crate::work::{EPISODE_GAP, MAX_ANSWER, PAGE, Scope, Show, Work, episode, is, key, merged, thread_of};
 
-/// Requests kept from the searches for reading the discussions found.
+/// Requests reserved for reading found discussions.
 const READS: usize = 4;
 
-/// What was said on one occasion.
+/// One discussion.
 pub struct Discussion {
     pub chat: String,
     pub thread: Option<u64>,
     pub hits: Vec<Hit>,
-    /// What was read of it, oldest first.
+    /// Messages read, oldest first.
     pub all: Option<Vec<MessageView>>,
-    /// It may begin before what was read.
+    /// May start before what was read.
     more: bool,
-    /// The times between which what came after a message was read.
+    /// Time ranges where follow-ups were read.
     read: (u64, u64),
     bits: u32,
     terms: BTreeSet<String>,
@@ -52,7 +51,7 @@ impl Discussion {
         self.hits.push(hit);
     }
 
-    /// What is known of it, oldest first.
+    /// Known messages, oldest first.
     pub fn messages(&self) -> Vec<&MessageView> {
         match &self.all {
             Some(all) => all.iter().collect(),
@@ -64,7 +63,7 @@ impl Discussion {
         self.all.unwrap_or_else(|| self.hits.into_iter().map(|h| h.m).collect())
     }
 
-    /// Whether what came after `m`, one of its messages, was read.
+    /// Whether what followed `m` was read.
     pub fn followed(&self, m: &MessageView) -> bool {
         (self.read.0..=self.read.1).contains(&m.ts)
     }
@@ -75,7 +74,7 @@ impl Discussion {
     }
 }
 
-/// Hits (oldest first) by the occasion they are of, the likeliest first.
+/// Groups hits (oldest first) into discussions, likeliest first.
 pub fn clustered(hits: Vec<Hit>) -> Vec<Discussion> {
     let mut out: Vec<Discussion> = Vec::new();
     for hit in hits {
@@ -94,19 +93,17 @@ pub fn clustered(hits: Vec<Hit>) -> Vec<Discussion> {
     out
 }
 
-/// More groups first, then more terms, more messages found, the latest.
+/// By groups, terms, hits, recency.
 fn rank(list: &mut [Discussion]) {
     list.sort_by_key(|d| std::cmp::Reverse((d.bits.count_ones(), d.terms.len(), d.hits.len().min(5), d.last())));
 }
 
-/// Discussions of a chat whose messages read overlap are one: two hits far apart may be bridged by what
-/// was said between them.
+/// Merge overlapping discussions of a chat: messages between two distant hits may join them.
 pub fn merge_overlaps(list: Vec<Discussion>) -> Vec<Discussion> {
     let span = |d: &Discussion| d.all.as_ref().and_then(|a| Some((a.first()?.ts, a.last()?.ts)));
     let (mut talks, mut out): (Vec<Discussion>, Vec<Discussion>) =
         list.into_iter().partition(|d| d.thread.is_none() && span(d).is_some());
-    // In order of their chats and starts, each joins the one before it that it overlaps: so do all
-    // that overlap one another, whatever their order was.
+    // Sorted by chat and start, each merges into the previous if overlapping.
     talks.sort_by_key(|d| (d.chat.clone(), span(d)));
     let mut merged_talks: Vec<Discussion> = Vec::new();
     for d in talks {
@@ -127,12 +124,12 @@ pub fn merge_overlaps(list: Vec<Discussion>) -> Vec<Discussion> {
     out
 }
 
-/// Whether all of it was read: a thread with no more replies before those read.
+/// Whole thread read.
 pub fn whole(d: &Discussion) -> bool {
     d.all.is_some() && !d.more
 }
 
-/// Reads the first discussions of `list` around what was found in them, while the call has requests.
+/// Reads around hits of the top discussions, within budget.
 pub fn expand(work: &mut Work, list: &mut [Discussion], matcher: &Matcher) {
     for d in list {
         if work.requests_left() == 0 {
@@ -148,7 +145,7 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
     };
     let until = last.saturating_add(EPISODE_GAP);
     let mut page = d.thread.and_then(|thread| work.thread(&d.chat, thread, None, PAGE));
-    // Its replies were deleted: what was said is in the chat.
+    // Replies deleted: the talk is in the chat.
     if page.as_ref().is_some_and(|p| p.messages.is_empty() && p.more.is_none()) {
         d.thread = None;
         page = None;
@@ -159,10 +156,10 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
     let Some(page) = page else {
         return;
     };
-    // Where the page begins: its oldest message, when more goes on before it.
+    // Oldest message of the page, if more precede it.
     let oldest = page.messages.last().map(|m| m.ts);
     let from = page.more.and(oldest).unwrap_or(0);
-    // What may come after the last hit was read in a thread, or in a chat up to now.
+    // Follow-up after the last hit was read (thread, or chat up to now).
     let to = if d.thread.is_some() || until > work.now.ts() {
         u64::MAX
     } else {
@@ -177,7 +174,7 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
         }
         None => {
             let part = episode(&all, first, last, 0);
-            // It may go on before the page, or after the time it was read up to.
+            // May extend before the page or past the read time.
             let before = from > 0 && part.first().is_some_and(|m| m.ts <= from);
             let after =
                 until <= work.now.ts() && part.last().is_some_and(|m| m.ts.saturating_add(EPISODE_GAP) >= until);
@@ -185,7 +182,7 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
             part
         }
     };
-    // What was found was matched already.
+    // Hits are already matched.
     let found: BTreeSet<_> = d.hits.iter().map(|h| key(&h.m)).collect();
     for m in all.iter().filter(|m| !found.contains(&key(m))) {
         let (bits, terms) = matcher.matches(m);
@@ -204,7 +201,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let (hits, left) = hits(work, &scope, &groups, &matcher)?;
     work.keep_for_reads(0);
     let mut list = clustered(hits);
-    // The best are read: the words of the other groups may be in the replies around.
+    // Read the best: other groups may match in surrounding replies.
     let best = limit.min(list.len()).min(READS);
     expand(work, &mut list[..best], &matcher);
     let mut list = merge_overlaps(list);
@@ -259,7 +256,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     Ok(work.finish(out, &scope, &[left, matcher.note()]))
 }
 
-/// One discussion: what was found in it, what has cues, and how it ended.
+/// One discussion: hits, cues and ending.
 fn written(work: &Work, n: usize, d: &Discussion, groups: &[Group]) -> String {
     const MOST: usize = 9;
     let all = d.messages();
@@ -272,7 +269,7 @@ fn written(work: &Work, n: usize, d: &Discussion, groups: &[Group]) -> String {
         "\n{n}. «{}», {}, {from}{} ({}), groups matched: {} of {}",
         work.chats.title(&d.chat),
         kind(d.thread),
-        if from == to { String::new() } else { format!("–{to}") },
+        if from == to { String::new() } else { format!("-{to}") },
         work.now.ago(last.ts),
         d.bits.count_ones(),
         groups.len()
@@ -296,12 +293,12 @@ fn written(work: &Work, n: usize, d: &Discussion, groups: &[Group]) -> String {
         .filter(|&i| found.contains(&key(all[i])) || i + 1 == all.len() || !work.cues(all[i], 1).is_empty())
         .collect();
     if picked.len() > MOST {
-        // The ends of a discussion say more than its middle.
+        // Ends matter more than the middle.
         picked.drain(MOST / 2..picked.len() - (MOST - MOST / 2));
     }
     let mut next = 0;
     for &i in &picked {
-        // Before the part that was read only what was found is known.
+        // Before the read part only hits are known.
         let unread = i > 0 && all[i - 1].ts < d.read.0;
         if i > next || unread {
             out += &match (i - next, unread) {
@@ -334,7 +331,7 @@ fn kind(thread: Option<u64>) -> &'static str {
     }
 }
 
-/// The authors, those who wrote most first.
+/// Authors by message count.
 fn people<'a>(list: impl Iterator<Item = &'a MessageView>, most: usize) -> String {
     let mut count: BTreeMap<&str, usize> = BTreeMap::new();
     for m in list {
@@ -346,8 +343,7 @@ fn people<'a>(list: impl Iterator<Item = &'a MessageView>, most: usize) -> Strin
     shown.join(", ") + &and_more(names.len() - shown.len())
 }
 
-/// Who asked and who answered in the discussions shown: whom to ask. No score: who writes most is not who
-/// knows most.
+/// Who asked and who answered. No ranking: volume is not expertise.
 fn who_took_part(work: &Work, list: &[Discussion]) -> String {
     let mut of: BTreeMap<&str, (usize, usize, u64)> = BTreeMap::new();
     for m in list
@@ -398,8 +394,8 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     }
     let mut notes = Vec::new();
     let mut gaps = Vec::new();
-    // The thread to read: the reply's, or the message's own when it has replies. One message is read
-    // first, not a page: a page would cost the user's limit of messages for nothing.
+    // Thread to read: the reply's, or the message's own. Read one message first, not a page,
+    // to save the user's quota.
     let mut thread = None;
     let mut root = None;
     if !around {
@@ -427,7 +423,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             &mut gaps,
         )?;
         if list.is_empty() && before.is_none() && root.is_some() {
-            // All its replies were deleted: what was said is in the chat.
+            // All replies deleted: look in the chat.
             thread = None;
             notes.clear();
             gaps.clear();
@@ -471,7 +467,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         ]);
         list = if around { all } else { episode(&all, at.ts, at.ts, 3) };
         if at.thread.is_some() {
-            // A reply is not in the chat: what came next there stands for it.
+            // A reply is not in the chat: use what came next there.
             must = list.iter().find(|m| m.ts >= at.ts).or(list.last()).map(key);
             notes.push(tr!(
                 "Это чат вокруг времени ответа; сам ответ и его тред: read_discussion ref={}.",
@@ -519,7 +515,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         },
     );
     if let Some(last) = off.last() {
-        // In a thread, older replies are paged by `before`: the shown one right after those left out.
+        // Older thread replies are paged by `before`.
         let next = list
             .iter()
             .find(|m| m.ts > last.ts && !off.iter().any(|o| is(o, &key(m))));
@@ -553,8 +549,7 @@ pub fn gone(given: &str) -> String {
     )
 }
 
-/// Up to two pages of a thread's replies: the latest, or those before `before`; and when reply `reply`
-/// is older than the first page, the page of it.
+/// Up to two pages of replies, latest or before `before`, plus the page of `reply` if older.
 fn whole_thread(
     work: &mut Work,
     chat: &str,
@@ -568,7 +563,7 @@ fn whole_thread(
     let mut more = first.more;
     let mut list = merged([first.messages]);
     if let Some(next) = more {
-        // The next page goes on from the first, or is where the reply asked for is.
+        // The next page continues from the first, or holds the requested reply.
         let jump = reply.filter(|r| before.is_none() && *r < next);
         if let Some(older) = work.thread(chat, thread, Some(jump.map_or(next, |r| r.saturating_add(1))), PAGE) {
             if jump.is_some_and(|r| r.saturating_add(1) < next) {
@@ -594,11 +589,11 @@ fn whole_thread(
     Ok(list)
 }
 
-/// The most of one message written at once, in bytes.
+/// Max bytes of one message per call.
 const PART: usize = 24_000;
 
-/// One message whole from `offset` on. Only what people wrote is counted, which is in «»: the answer's
-/// own words between may be of another language the next time.
+/// One message from `offset`. Only user text (in «») counts toward it: the answer's own words may be in
+/// another language next call.
 fn whole_message(work: &mut Work, at: &Ref, given: &str, offset: i64) -> Result<String, String> {
     let m = work.message_at(at)?.ok_or_else(|| gone(given))?;
     let line = work.line(&m, usize::MAX, true);
@@ -636,7 +631,7 @@ fn whole_message(work: &mut Work, at: &Ref, given: &str, offset: i64) -> Result<
     Ok(work.finish(out, &scope, &notes))
 }
 
-/// How many characters of `line` are people's: those in «».
+/// Count of user chars, those in «».
 fn people_wrote(line: &str) -> usize {
     line.split('«')
         .skip(1)
@@ -644,8 +639,7 @@ fn people_wrote(line: &str) -> usize {
         .sum()
 }
 
-/// The part of `line` from people's character `offset` on, in about `room` bytes, and how many of their
-/// characters it goes up to. A quote the part begins or ends inside of is opened or closed there with …;
+/// The part of `line` from user char `offset`, about `room` bytes, and the offset reached. Cut quotes get …;
 /// the answer's own words are never cut.
 fn part_of(line: &str, offset: usize, room: usize) -> (String, usize) {
     let (mut out, mut inside, mut n) = (String::new(), false, 0);
@@ -669,7 +663,7 @@ fn part_of(line: &str, offset: usize, room: usize) -> (String, usize) {
             }
             _ => {}
         }
-        // The answer's own words and quote marks, once what is before them was shown.
+        // Answer words and quote marks, once preceding text was shown.
         if n >= offset && (n > offset || offset == 0 || c == '»' && !out.is_empty()) {
             out.push(c);
         }
@@ -716,7 +710,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("Найдено обсуждений: 2"), "{out}");
-        // The thread, whose deciding reply has none of the words, is read whole.
+        // The thread is read whole, including the keyword-free deciding reply.
         let thread = out.find("тред").unwrap();
         assert!(
             out[thread..].contains("«Решили: так и делаем»") && out.contains("совпало групп: 2 из 2"),
@@ -761,7 +755,7 @@ mod tests {
             out.contains("thread, 4 messages") && out.contains("«Как делаем возврат денег?»"),
             "{out}"
         );
-        // A root is read as one message first, then its thread: no page of the chat.
+        // Root read as a single message, then its thread: no chat page.
         host.asked.clear();
         let out = call(&mut host, Lang::En, "read_discussion", json!({"ref": refs.name(&root)})).unwrap();
         assert!(out.contains("thread, 4 messages"), "{out}");

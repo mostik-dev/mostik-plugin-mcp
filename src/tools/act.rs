@@ -1,5 +1,4 @@
-//! `send_message` and `draft_message`: a message for a chat. What becomes of it is Mostik's: the words the
-//! user set before it, their consent, the limits.
+//! `send_message`, `draft_message`. Prefix, consent and limits are Mostik's job.
 
 use mostik_plugin_api::ToolArgs;
 use mostik_plugin_api::guest::Answer;
@@ -15,14 +14,14 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
     let allowed = if draft { &work.all } else { &work.writable };
     if allowed.is_empty() {
         return Err(either(
-            "писать не разрешено ни в одном чате: попросите пользователя разрешить отправку в нужном чате («Настройки → \
-             Плагины», «Доступ к чатам») или через request_access",
-            "writing is allowed in no chat: ask the user to allow sending in the chat needed («Preferences → Plugins», \
+            "писать не разрешено ни в одном чате: попросите пользователя разрешить отправку в нужном чате (настройки, раздел \
+             «Плагины», «Доступ к чатам») или через request_access",
+            "writing is allowed in no chat: ask the user to allow sending in the chat needed (Preferences, section «Plugins», \
              «Chat access») or with request_access",
         )
         .into());
     }
-    // Among all the chats: one that may not be written in is not taken for another named like it.
+    // Match among all chats, so a read-only one is not swapped for a namesake.
     let reply = args.text("reply_to").map(|s| work.all.parse(s)).transpose()?;
     let chat = args.text("chat").map(|s| work.all.exact(s)).transpose()?;
     let chat = match (chat, &reply) {
@@ -35,9 +34,9 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
     };
     if !allowed.has(&chat) {
         return Err(tr!(
-            "писать в «{}» не разрешено: попросите пользователя разрешить отправку в этом чате («Настройки → Плагины», \
+            "писать в «{}» не разрешено: попросите пользователя разрешить отправку в этом чате (настройки, раздел «Плагины», \
              «Доступ к чатам») или через request_access",
-            "writing in «{}» is not allowed: ask the user to allow sending in this chat («Preferences → Plugins», «Chat \
+            "writing in «{}» is not allowed: ask the user to allow sending in this chat (Preferences, section «Plugins», «Chat \
              access») or with request_access",
             work.all.title(&chat)
         ));
@@ -52,7 +51,7 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
                 )
                 .into());
             }
-            // A thread under a message that is gone would be one nobody sees.
+            // A thread under a deleted message would be invisible.
             if !work.chats.has(&chat) {
                 return Err(either(
                     "ответить в тред можно только в чате, который разрешено читать; напишите в сам чат, без reply_to",
@@ -75,8 +74,7 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
     Ok(Answer::Message { chat, thread, text })
 }
 
-/// The languages one may name after the fence of a code block: Mostik shows none, so the word goes; any
-/// other word there would be of the code.
+/// Code fence languages: Mostik shows none, so they are dropped; any other word is code.
 const LANGUAGES: &[&str] = &[
     "bash",
     "c",
@@ -135,9 +133,9 @@ const LANGUAGES: &[&str] = &[
     "zsh",
 ];
 
-/// `text` as Mostik lets it go out: no spaces that show next to nothing (at the ends, and outside code at
-/// the starts of lines and two in a row), no tabs, one blank line at most, none around a code block, a
-/// fence on a line of its own. Nothing else is changed: what would be lost is refused.
+/// Normalizes `text` as Mostik accepts it: no leading/trailing space, no tabs, no indents or double
+/// spaces outside code, single blank lines, none around code blocks, fences on their own lines.
+/// Anything that would lose content is refused.
 fn tidy(text: &str) -> Result<String, String> {
     let bad = || {
         either(
@@ -153,7 +151,7 @@ fn tidy(text: &str) -> Result<String, String> {
             if !(rest.is_empty() || language) || code && out.last().is_some_and(|l| l == "```") {
                 return Err(bad());
             }
-            // No blank line before an opening fence, nor after a closing one.
+            // No blank line before an opening or after a closing fence.
             if !code {
                 while out.last().is_some_and(String::is_empty) {
                     out.pop();
@@ -182,19 +180,16 @@ fn tidy(text: &str) -> Result<String, String> {
     Ok(out.join("\n").trim().to_owned())
 }
 
-/// A line outside code blocks with one space between words, but inline code (`a  b`) as it is: Mostik
-/// shows its spaces.
+/// Collapses spaces outside inline code.
 fn prose(line: &str) -> String {
     spaced(line).trim().to_owned()
 }
 
-/// The markers of inline markup, as Mostik pairs them: at each place the first that closes, around a text
-/// that is not empty.
+/// Inline markers, paired as Mostik does: first closing match around non-empty text.
 const MARKERS: [&str; 5] = ["`", "**", "__", "~~", "++"];
 
-/// `text` with runs of spaces made one outside inline code, its markup read as Mostik reads it: at each
-/// place a pair of markers, a `[caption](address)` link or, at a word's start, a bare address is taken
-/// whole. Code keeps its spaces; a style or a link shows what is in it as text.
+/// Collapses spaces outside inline code, parsing markup like Mostik: marker pairs, `[caption](address)`
+/// links and word-initial bare addresses are taken whole.
 fn spaced(text: &str) -> String {
     let (mut out, mut plain, mut i) = (String::new(), 0, 0);
     while i < text.len() {
@@ -220,7 +215,7 @@ fn spaced(text: &str) -> String {
     out + &squeeze(&text[plain..])
 }
 
-/// `s` with each run of spaces made one.
+/// Collapses runs of spaces.
 fn squeeze(s: &str) -> String {
     let (mut out, mut gap) = (String::new(), false);
     for c in s.chars() {
@@ -240,8 +235,8 @@ fn squeeze(s: &str) -> String {
     out
 }
 
-/// The length of a `[caption](address)` link at the start of `rest`, as Mostik finds it: a caption of one
-/// line without `[`, an `http(s)` or `mailto` address, perhaps a `"title"` after one space.
+/// Length of a `[caption](address)` link at the start of `rest`, as Mostik finds it: one-line caption
+/// without `[`, `http(s)` or `mailto` address, optional `"title"`.
 fn link_len(rest: &str) -> Option<usize> {
     let caption = rest.strip_prefix('[')?;
     let mid = caption.find("](")?;
@@ -264,8 +259,8 @@ fn link_len(rest: &str) -> Option<usize> {
     Some(1 + mid + 2 + end + 1)
 }
 
-/// The length of a bare `http(s)://…` address at the start of `rest`, as Mostik finds it: up to a space,
-/// `<`, `>` or `"`, without the punctuation at its end and a `)` that closes nothing in it.
+/// Length of a bare `http(s)://` address, as Mostik finds it: up to space, `<`, `>` or `"`, minus trailing
+/// punctuation and unmatched `)`.
 fn url_len(rest: &str) -> Option<usize> {
     if !["http://", "https://"].iter().any(|p| starts_ci(rest, p)) {
         return None;
@@ -371,7 +366,7 @@ mod tests {
             reply.contains(&format!("thread: Some({})", host.messages[0].ts)),
             "{reply}"
         );
-        // Drafts go where nothing may be sent.
+        // Drafts are allowed where sending is not.
         let draft = call(
             &mut team(),
             Lang::En,

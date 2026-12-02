@@ -1,4 +1,4 @@
-//! `trace_artifact`: where a ticket, a page or a file was mentioned, what beside it, and the threads about it.
+//! `trace_artifact`: where a ticket, page or file was mentioned, what else with it, and the threads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,7 +99,7 @@ pub fn trace(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             quoted_list(&names, 15, 150)
         );
     }
-    // A message that names a thing often starts the thread where it is discussed.
+    // A mention often starts the thread discussing it.
     let threads: BTreeSet<String> = list
         .iter()
         .chain(&near)

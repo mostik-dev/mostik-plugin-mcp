@@ -1,13 +1,12 @@
-//! Chats by their short names, and refs of messages. A ref holds all that is needed to read its message
-//! again, so nothing is kept between calls: the start of the chat's ID, and the time in base 36, after
-//! its thread's for a reply: `c3f9a1:gt5k2m1x9c`, `c3f9a1:gt5k2m1x9c.gt5k3aaaaa`.
+//! Chat aliases and message refs. A ref is self-contained: the start of the chat ID and the time in base 36,
+//! preceded by the thread's time for a reply: `c3f9a1:gt5k2m1x9c`, `c3f9a1:gt5k2m1x9c.gt5k3aaaaa`.
 
 use mostik_plugin_api::{ChatView, MessageView};
 
 use crate::lang::{and_more, chats, either, tr};
 use crate::text::{Words, fold, one_line, stem, word_char};
 
-/// A message by its ref.
+/// A message ref.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ref {
     pub chat: String,
@@ -15,24 +14,23 @@ pub struct Ref {
     pub ts: u64,
 }
 
-/// The shortest alias: the start of a chat's ID that no other chat's ID has. IDs are random, so a few
-/// characters tell them apart; a ref stays good while the chats granted change, as it is read as the
-/// start of an ID.
+/// The shortest alias: a unique prefix of a chat ID. A ref stays valid when the granted chats change,
+/// as it is read as an ID prefix.
 const MIN_ALIAS: usize = 6;
 
-/// The longest title in answers, in characters.
+/// Max title length in answers, chars.
 pub const TITLE: usize = 80;
 
-/// Chats, each with its alias among all the chats granted.
+/// Chats with aliases unique among all granted ones.
 #[derive(Clone, Default)]
 pub struct Chats {
     list: Vec<(String, ChatView)>,
-    /// Their titles folded, as written and as answers show them: what a title an agent gives is told by.
+    /// Folded titles, as written and as shown: used to match a title from an agent.
     titles: std::cell::OnceCell<Vec<(String, String)>>,
 }
 
 impl Chats {
-    /// Those of `all` that `keep` keeps, with their aliases among all.
+    /// The chats `keep` keeps, aliases unchanged.
     pub fn of(all: &[ChatView], keep: impl Fn(&ChatView) -> bool) -> Self {
         let alias = |id: &str| {
             let clashes = |n: usize| all.iter().any(|o| o.id != id && o.id.starts_with(&id[..n]));
@@ -81,13 +79,13 @@ impl Chats {
         self.list.iter().find(|(_, c)| c.id == id).map_or("?", |(a, _)| a)
     }
 
-    /// The title as answers write it.
+    /// The title as shown in answers.
     pub fn title(&self, id: &str) -> String {
         self.get(id).map_or_else(|| "?".into(), |c| title(c, TITLE))
     }
 
-    /// The chats one a line, `alias «title» {marks}`, in up to `room` bytes: shorter titles where there
-    /// are many, none where there are more still; every alias is there, or how many are not.
+    /// One chat per line, `alias «title» {marks}`, within `room` bytes: titles are shortened, then dropped.
+    /// Every alias is listed, or the number left out.
     pub fn lines(&self, room: usize) -> String {
         for cut in [TITLE, 48, 24, 12] {
             let lines: String = self
@@ -111,7 +109,7 @@ impl Chats {
                 chats(n)
             )
         };
-        // Room for the line of those left out, whatever their number.
+        // Reserve room for the "not shown" line.
         let note = left(self.list.len()).len() + 4;
         for (i, (alias, c)) in self.list.iter().enumerate() {
             let line = format!("{alias}{}\n", marks(c));
@@ -125,8 +123,7 @@ impl Chats {
         out
     }
 
-    /// Those whose title has a word of `query` in some form, or a part of it, or whose alias it is:
-    /// those with more of its words first.
+    /// Chats whose title has words of `query` (any form or part) or whose alias it is, best matches first.
     pub fn matching(&self, query: &str) -> Chats {
         let query = fold(query.trim());
         let words: Vec<(&str, String)> = query
@@ -157,7 +154,7 @@ impl Chats {
         }
     }
 
-    /// The chats an agent named, each once, by alias or a part of the title; all of them for none.
+    /// Chats named by alias or title part, deduplicated; all if none named.
     pub fn pick(&self, names: &[&str]) -> Result<Vec<String>, String> {
         if names.is_empty() {
             return Ok(self.ids());
@@ -172,19 +169,19 @@ impl Chats {
         Ok(ids)
     }
 
-    /// The chat an agent named by alias, title or a part of it.
+    /// A chat named by alias, title or title part.
     pub fn one(&self, name: &str) -> Result<String, String> {
         self.named(name, false)
     }
 
-    /// The chat an agent named by alias or whole title: where a message goes, nothing is guessed.
+    /// A chat named by alias or whole title: no guessing where a message goes.
     pub fn exact(&self, name: &str) -> Result<String, String> {
         self.named(name, true)
     }
 
     fn named(&self, name: &str, exact: bool) -> Result<String, String> {
         let given = name.trim();
-        // Without the quotes answers put around a title, or a sign a chat's name is written with.
+        // Strip the quotes and prefix signs around a name.
         let bare = given
             .strip_prefix('«')
             .and_then(|s| s.strip_suffix('»'))
@@ -218,11 +215,11 @@ impl Chats {
                 .find(|v| !v.is_empty())
                 .unwrap_or_default()
         };
-        // An alias or an ID is of its chat whatever another is called.
+        // An alias or ID wins over any title.
         let mut hits = found(&|i, f| fold(f) == self.list[i].0 || f == self.list[i].1.id);
         if hits.is_empty() {
-            // A whole title, form by form: as it is written when the form has signs answers write
-            // otherwise (two titles may be shown alike), else as shown.
+            // Whole title: compare as written if the form has signs that answers replace
+            // (two titles may look alike), else as shown.
             let untitled = ["(без названия)", "(no title)"];
             let written = |f: &str| -> Vec<usize> {
                 let raw = (as_shown(f) != fold(f))
@@ -243,7 +240,7 @@ impl Chats {
         }
         if hits.is_empty() && !exact {
             hits = match plain.strip_suffix('…') {
-                // Cut as answers cut titles: one that goes on there.
+                // Cut the way answers cut titles: match by prefix.
                 Some(start) => {
                     let start = as_shown(start);
                     (0..self.list.len())
@@ -283,7 +280,7 @@ impl Chats {
         }
     }
 
-    /// Some chats by alias and title, the first twelve.
+    /// The first twelve chats, alias and title.
     fn names(&self, which: impl Iterator<Item = usize>) -> String {
         let which: Vec<usize> = which.collect();
         let shown: Vec<String> = which
@@ -304,7 +301,7 @@ impl Chats {
         format!("{}:{thread}{}", self.alias(chat), base36(ts))
     }
 
-    /// Reads a ref as answers write it, in brackets or not, or as Mostik writes the ref of a message it sent.
+    /// Parses a ref, with or without brackets, or in Mostik's form for a sent message.
     pub fn parse(&self, s: &str) -> Result<Ref, String> {
         let s = s
             .trim()
@@ -357,7 +354,7 @@ impl Chats {
     }
 }
 
-/// What a chat is beyond one to read: direct, and what the plugin may write there.
+/// Chat marks: direct, and what the plugin may write.
 fn marks(c: &ChatView) -> String {
     let mut marks = Vec::new();
     if c.direct {
@@ -385,7 +382,7 @@ fn title(c: &ChatView, cut: usize) -> String {
     }
 }
 
-/// A number in base 36, lowercase.
+/// Lowercase base 36.
 pub fn base36(mut n: u64) -> String {
     let mut digits = Vec::new();
     loop {
@@ -458,7 +455,7 @@ mod tests {
                 assert!(told(unnamed_name).contains(unnamed), "{unnamed_name}");
             }
         }
-        // Where a message goes, no part of a title is enough.
+        // A title part is not enough to send.
         assert!(c.exact("поддержка").is_err());
         assert_eq!(c.exact("«Оплата: поддержка»").unwrap(), "c3f9a0122");
     }
@@ -495,7 +492,7 @@ mod tests {
             assert_eq!(c.one(name), Ok(id.to_owned()), "{name}");
         }
         assert!(c.title("gggggg7").ends_with('…'));
-        // Shown alike: the one written so, or none.
+        // Shown alike: only the exactly written one matches.
         let several = |name: &str| in_lang(Lang::En, || c.one(name)).unwrap_err().contains("several");
         assert!(several("Проект \"Заря\""));
         assert!(several("Планы на год и…") && several("Планы на год"));
@@ -555,7 +552,7 @@ mod tests {
         m.thread = Some(1_796_081_300_000_001);
         let reply = c.parse(&c.name(&m)).unwrap();
         assert_eq!((reply.thread, reply.ts), (m.thread, m.ts));
-        // As Mostik tells the ref of a message it sent.
+        // Mostik's ref of a sent message.
         let sent = c.parse("[c3f9a0122:1796081300000001.1796081400123456]").unwrap();
         assert_eq!((sent.thread, sent.ts), (m.thread, m.ts));
         for bad in [

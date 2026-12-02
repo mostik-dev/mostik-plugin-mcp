@@ -1,4 +1,4 @@
-//! `list_participants`: who is in a chat, by name.
+//! `list_participants`: chat members by name.
 
 use std::collections::BTreeMap;
 

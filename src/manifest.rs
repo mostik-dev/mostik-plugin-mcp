@@ -1,5 +1,4 @@
-//! What the plugin is, in the language of the interface: what the user reads, and what agents are told
-//! of the tools and their parameters, word for word as the (i) of a tool shows it.
+//! Manifest texts in the interface language, as shown to users and agents.
 
 use mostik_plugin_api::limits::{MAX_ARGUMENT_ITEMS, MAX_AWAIT, MAX_OUTGOING};
 use mostik_plugin_api::{Manifest, ParamDecl, ParamKind, Permission, PromptDecl, PromptParam, ToolDecl, Writes, guest};
@@ -7,7 +6,7 @@ use mostik_plugin_api::{Manifest, ParamDecl, ParamKind, Permission, PromptDecl, 
 use crate::lang::{either, tr};
 use crate::work::MAX_CHATS;
 
-/// The plugin as the user knows it.
+/// Plugin name.
 pub fn name() -> &'static str {
     either("MCP для агентов", "MCP for agents")
 }
@@ -91,7 +90,7 @@ fn terms() -> ParamDecl {
     )
 }
 
-/// Where and when to look, and whose messages.
+/// Chats, period and author.
 fn scope() -> Vec<ParamDecl> {
     vec![
         param(
@@ -152,7 +151,7 @@ fn with(mut first: Vec<ParamDecl>, rest: Vec<ParamDecl>) -> Vec<ParamDecl> {
     first
 }
 
-/// The parameters of a message for a chat.
+/// Message parameters.
 fn message(text: [&str; 2]) -> Vec<ParamDecl> {
     vec![
         required("text", ParamKind::LongText, either(text[0], text[1])),
@@ -669,12 +668,12 @@ mod tests {
         assert_eq!(ru.tools.len(), 16);
     }
 
-    /// The texts of a manifest: the user's and the agents'.
+    /// All manifest texts.
     fn texts(m: &Manifest) -> Vec<String> {
         let mut out = vec![m.name.clone(), m.description.clone()];
         for t in &m.tools {
             out.extend([t.title.clone(), t.description.clone()]);
-            // Examples of what to look for are in both languages.
+            // These examples mix both languages.
             let own = t
                 .params
                 .iter()

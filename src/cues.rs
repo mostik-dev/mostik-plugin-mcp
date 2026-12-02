@@ -1,5 +1,5 @@
-//! Words a statement may be a decision, a requirement or a question by. Words say little, so a cue only
-//! marks a line to read first, with a question mark: nothing is filtered or decided by it.
+//! Words hinting at a decision, requirement or question. A weak signal: it only marks lines to read
+//! first and filters nothing.
 
 use crate::lang::either;
 use crate::text::{fold, word_char};
@@ -35,8 +35,7 @@ impl Cue {
     }
 }
 
-/// The words of each kind in both languages, folded: the start of a word, a whole word after `=`, a
-/// phrase with spaces.
+/// Cue words per kind, both languages, folded: word start, whole word after `=`, or phrase.
 const CUES: &[(Cue, &[&str])] = &[
     (
         Cue::Cancelled,
@@ -262,14 +261,14 @@ const ASKING: &[&str] = &[
     "am i right",
 ];
 
-/// How much of a text is looked at, in characters: how it starts and how it ends.
+/// Chars scanned: the head and tail of a text.
 const START: usize = 800;
 const END: usize = 400;
 
-/// A folded text by the starts of its words: there are some two hundred words to look for.
+/// Folded text indexed by word starts: ~200 cues to look up.
 struct Starts {
     folded: String,
-    /// Where words start, by their first letter.
+    /// Word starts by first letter.
     at: Vec<(char, usize)>,
 }
 
@@ -302,9 +301,9 @@ impl Starts {
     }
 }
 
-/// How a long text starts and ends; a short one whole.
+/// Head and tail of a long text; short ones whole.
 fn ends(s: &str) -> std::borrow::Cow<'_, str> {
-    // No text is longer in characters than in bytes.
+    // Chars never outnumber bytes.
     if s.len() <= START + END {
         return s.into();
     }
@@ -314,12 +313,12 @@ fn ends(s: &str) -> std::borrow::Cow<'_, str> {
     }
     let head: String = s.chars().take(START).collect();
     let tail: String = s.chars().skip(n - END).collect();
-    // The end not from inside a word.
+    // Do not start the tail mid-word.
     let tail = tail.find(|c: char| !word_char(c)).map_or("", |at| &tail[at..]);
     format!("{head}\n{tail}").into()
 }
 
-/// The cues of `s`, at most `max`, a question last.
+/// Up to `max` cues of `s`, question last.
 pub fn cues(s: &str, max: usize) -> Vec<Cue> {
     let starts = Starts::of(s);
     let mut out: Vec<Cue> = CUES
@@ -334,10 +333,10 @@ pub fn cues(s: &str, max: usize) -> Vec<Cue> {
     out
 }
 
-/// Whether `s` asks something: a word that ends in `?` (not an address), or words that ask.
+/// A word ending in `?` (not a URL) or question words.
 pub fn question(s: &str) -> bool {
     let s = ends(s);
-    // A sign is seen without folding the text.
+    // `?` check needs no folding.
     marked(&s) || {
         let starts = Starts::of(&s);
         ASKING.iter().any(|w| starts.has(w))
@@ -368,11 +367,11 @@ mod tests {
         assert_eq!(cues("Поле должно быть пустым", 2), [Cue::Requirement]);
         assert_eq!(cues("Приёмка завтра", 2), [Cue::Requirement]);
         assert_eq!(cues("We agreed, scratch that", 2), [Cue::Cancelled, Cue::Decision]);
-        // Not inside a word, nor a start of a whole one.
+        // Not mid-word, nor a prefix of a whole word.
         for none in ["беспадежный", "багет", "привет", "pingpong"] {
             assert_eq!(cues(none, 2), [], "{none}");
         }
-        // Of a long text, how it starts and how it ends.
+        // Long text: head and tail only.
         let long = format!("Решили: {} а зачем?", "пункт ".repeat(2000));
         assert_eq!(cues(&long, 2), [Cue::Decision, Cue::Question]);
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Mostik for tests: chats and messages in memory, read as Mostik reads them, with every request noted.
+//! In-memory Mostik for tests; records every request.
 
 use mostik_plugin_api::guest::{FilePart, Found, Page};
 use mostik_plugin_api::{ChatView, Clock, MemberView, MessageView};
@@ -7,7 +7,7 @@ use crate::text::fold;
 use crate::time::{MINUTE, Now};
 use crate::work::Host;
 
-/// 2026-12-01 02:30 in Moscow.
+/// 2026-12-01 02:30 Moscow.
 pub const NOW: u64 = 1_796_081_400_000_000;
 
 pub fn now() -> Now {
@@ -17,7 +17,7 @@ pub fn now() -> Now {
     })
 }
 
-/// A chat the plugin may read.
+/// A readable chat.
 pub fn chat(id: &str, title: &str) -> ChatView {
     ChatView {
         id: id.into(),
@@ -27,7 +27,7 @@ pub fn chat(id: &str, title: &str) -> ChatView {
     }
 }
 
-/// A message of `chat` written `minutes` before now.
+/// A message in `chat`, `minutes` before now.
 pub fn said(chat: &str, minutes: u64, author: &str, text: &str) -> MessageView {
     MessageView {
         chat: chat.into(),
@@ -43,13 +43,13 @@ pub struct Fake {
     pub chats: Vec<ChatView>,
     pub messages: Vec<MessageView>,
     pub people: Vec<MemberView>,
-    /// The texts of files by their names: a file not here is not a text.
+    /// File texts by name; a missing file is not a text.
     pub files: Vec<(String, String)>,
-    /// Every request, as `history <chat>`, `search <query>` and so on.
+    /// Requests made: `history <chat>`, `search <query>`, etc.
     pub asked: Vec<String>,
-    /// Refuse every request after this many, with these words.
+    /// Refuse requests after this many, with this message.
     pub refuse_after: Option<(usize, &'static str)>,
-    /// Chats a search fails in, and whether the server gives only the newest.
+    /// Chats where search fails, and whether only the newest are returned.
     pub failed: Vec<String>,
     pub partial: bool,
 }
@@ -86,7 +86,7 @@ impl Fake {
     }
 }
 
-/// The newest `limit` of `list` (newest first), and where to go on from when there are more.
+/// The newest `limit` of `list` (newest first) and the cursor if there is more.
 fn page(list: Vec<MessageView>, limit: u16) -> Page {
     let more = list.len() > usize::from(limit);
     let messages: Vec<MessageView> = list.into_iter().take(usize::from(limit)).collect();

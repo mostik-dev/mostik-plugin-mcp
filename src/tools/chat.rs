@@ -1,4 +1,4 @@
-//! `read_chat`: a chat in order, for a small chat or a day known to matter.
+//! `read_chat`: a chat in order, for small chats or a known day.
 
 use mostik_plugin_api::ToolArgs;
 
@@ -6,7 +6,7 @@ use super::scope;
 use crate::lang::{either, messages, tr};
 use crate::work::{MAX_ANSWER, PAGE, Scope, Show, Work, merged};
 
-/// The most pages one call reads.
+/// Max pages per call.
 const PAGES: usize = 4;
 
 pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
@@ -22,7 +22,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     };
     let mut before = given.map(|r| r.ts).into_iter().chain(scope.until).min();
     scope.until = before;
-    // Where the chat is to be read on from, when it goes on within the period.
+    // Resume point if the period has more.
     let (mut list, mut next) = (Vec::new(), None);
     for _ in 0..PAGES {
         let Some(page) = work.history(&chat, before, PAGE) else {
@@ -41,7 +41,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         }
     }
     list.retain(|m| scope.has(m));
-    // The latest are kept: the agent pages back.
+    // Keep the latest; the agent pages back.
     let mut body = String::new();
     let off = work.listing(
         &mut body,
@@ -63,7 +63,7 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     if list.is_empty() {
         out += either("Подходящих сообщений нет.\n", "No messages that fit.\n");
     }
-    // Older ones are read on from the oldest shown, or from where reading stopped.
+    // Older ones continue from the oldest shown or where reading stopped.
     let from = match off.is_empty() {
         false => Some(work.chats.name(&list[off.len()])),
         true => next.map(|at| work.chats.ref_of(&chat, None, at)),
@@ -118,7 +118,7 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        // The next page begins where the reading stopped, not at the oldest of Борис's shown.
+        // Resume where reading stopped, not at the oldest message shown.
         let next = call(
             &mut host,
             Lang::En,

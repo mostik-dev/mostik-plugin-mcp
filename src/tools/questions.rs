@@ -1,5 +1,4 @@
-//! `open_questions`: questions and how they stand. A question is the best cheap sign of a requirement, and
-//! one in five is left without an answer.
+//! `open_questions`: questions and their status. A cheap signal of requirements; many stay unanswered.
 
 use std::collections::BTreeSet;
 
@@ -12,21 +11,21 @@ use crate::lang::{either, plural, tr};
 use crate::text::{Matcher, groups_text};
 use crate::work::{EPISODE_GAP, Key, MAX_ANSWER, PAGE, Scope, Work, key, merged, thread_of};
 
-/// How a question stands, by what follows it.
+/// Question status by what follows.
 #[derive(Debug, Clone, PartialEq)]
 enum Standing {
     Unanswered,
-    /// Only questions back.
+    /// Only counter-questions.
     Asked,
-    /// Something said after it that may answer it.
+    /// A possible answer follows.
     Answered(Box<MessageView>),
-    /// Its thread has replies, which were not read.
+    /// The thread has unread replies.
     Unread(u32),
-    /// What came after it was not read.
+    /// What follows was not read.
     NotRead,
 }
 
-/// The most pages of one chat read, and requests kept from searches for reading around what was found.
+/// Max pages per chat, and requests reserved for reading around hits.
 const PAGES: usize = 4;
 const READS: usize = 4;
 
@@ -35,8 +34,8 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let limit = limit(args, 25);
     let groups = terms(args, false)?;
     let mut notes = Vec::new();
-    // Of a topic, the messages after which what came was read, and the threads read; of a chat, all up to
-    // the end of the period, and where to read on from.
+    // With a topic: messages whose follow-up was read, and threads read.
+    // With a chat: everything up to the period end, and where to resume.
     let mut followed: Option<BTreeSet<Key>> = None;
     let mut threads: BTreeSet<(String, u64)> = BTreeSet::new();
     let mut next = None;
@@ -94,7 +93,7 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     };
     let mut stand = standing(&list, &scope, followed.as_ref(), &threads);
     let all = stand.len();
-    // The latest `limit`: the rest from the oldest shown on, which an exact time gives back.
+    // Latest `limit`; older ones are reachable by the exact time of the oldest shown.
     if all > limit {
         stand.truncate(limit);
         next = stand.last().map(|(m, _)| m.ts);
@@ -179,7 +178,7 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     Ok(work.finish(out, &scope, &notes))
 }
 
-/// The latest pages of a chat in the period, and the time to read on from when there is more.
+/// Latest pages in the period and the resume time if more.
 fn latest(work: &mut Work, chat: &str, scope: &Scope) -> Result<(Vec<MessageView>, Option<u64>), String> {
     let (mut list, mut before) = (Vec::new(), scope.until);
     for read in 0..PAGES {
@@ -198,9 +197,8 @@ fn latest(work: &mut Work, chat: &str, scope: &Scope) -> Result<(Vec<MessageView
     Ok((list, before))
 }
 
-/// The questions of `list` (oldest first) in the scope and how each stands, the latest first. What came
-/// after the messages of `followed` was read, and the replies of `threads`; without `followed`, all that
-/// came up to the end of the period.
+/// Questions in `list` (oldest first) and their status, latest first. `followed` and `threads` tell what
+/// was read after them; without `followed`, everything up to the period end.
 fn standing(
     list: &[MessageView],
     scope: &Scope,
@@ -232,14 +230,14 @@ fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool], thread_rea
         if r.chat != m.chat || r.text.trim().is_empty() {
             return false;
         }
-        // By place first, which is cheap: a reply of its thread, a message soon after it, or a quote of it.
+        // Cheap check by position: thread reply, nearby message or quote.
         let placed = match thread {
             Some(_) => r.thread == thread,
             None => r.thread.is_none() && r.ts - m.ts <= EPISODE_GAP,
         };
         let quotes = || {
             r.quote.as_ref().is_some_and(|q| {
-                // A part of a message is quoted with … where it is cut.
+                // Partial quotes are cut with …
                 let part = q.text.trim_matches('…');
                 !part.is_empty() && q.author == m.author && (part.starts_with(&start) || m.text.contains(part))
             })
@@ -299,7 +297,7 @@ mod tests {
             ..said("c", 1, "Б", "Пятница")
         };
         assert!(matches!(of(&[root.clone(), reply]), Standing::Answered(_)));
-        // A thread read whole, with no reply that may answer: no answer, not an unread one.
+        // Fully read thread with no candidate: unanswered, not unread.
         let own = MessageView {
             thread: Some(root.ts),
             ..said("c", 1, "А", "ау?")

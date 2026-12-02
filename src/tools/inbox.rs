@@ -1,17 +1,17 @@
-//! `waiting_for_me`: messages to the user nothing of theirs came after: a guess by position, and said so.
+//! `waiting_for_me`: messages to the user with nothing from them after. A guess by position.
 
 use mostik_plugin_api::{MessageView, ToolArgs};
 
 use crate::lang::{either, messages, tr};
 use crate::work::{MAX_ANSWER, PAGE, Scope, Show, Work, merged};
 
-/// The most chats read, a page each.
+/// Max chats, one page each.
 const CHATS: usize = 4;
 
 pub fn waiting(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let names = args.texts("chats");
     let mut chats = match names.is_empty() {
-        // Direct chats first: what is there is to the user.
+        // Direct chats first: they address the user.
         true => {
             let mut all: Vec<&mostik_plugin_api::ChatView> = work.chats.views().collect();
             all.sort_by_key(|c| !c.direct);
@@ -46,7 +46,7 @@ pub fn waiting(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         }
         let direct = work.chats.get(chat).is_some_and(|c| c.direct);
         let list = merged([page.messages]);
-        // Nothing of the user's comes after their last words there.
+        // Nothing from the user after their last message.
         let last = list.iter().filter(|m| m.mine).map(|m| m.ts).max().unwrap_or(0);
         let waits: Vec<MessageView> = list
             .into_iter()

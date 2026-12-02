@@ -1,4 +1,4 @@
-//! What messages point at: a ticket, a page, a file, by one ID however each message writes it.
+//! Tickets, pages and files mentioned in messages, normalized to one ID.
 
 use mostik_plugin_api::MessageView;
 
@@ -12,21 +12,21 @@ pub struct Artifact {
     pub shown: String,
 }
 
-/// How a message points at an artifact.
+/// How a message refers to an artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Points {
     Exactly,
-    /// The same page with other parameters, or one below it.
+    /// Same page with other parameters, or a subpage.
     Near,
     No,
 }
 
-/// Keys of a ticket's form that are none.
+/// Look like ticket keys but are not.
 const NOT_TICKETS: &[&str] = &[
     "UTF", "SHA", "ISO", "RFC", "HTTP", "TLS", "SSL", "MD", "AES", "RSA", "GPT", "CVE", "IPV", "COVID",
 ];
 
-/// What an agent names: a ticket, a page or else a file.
+/// Ticket, page, else file.
 pub fn artifact(s: &str) -> Artifact {
     let s = s.trim();
     let host_first = s
@@ -36,7 +36,7 @@ pub fn artifact(s: &str) -> Artifact {
     if is_page {
         return page_or_ticket(s);
     }
-    // A file's name may look like a key: `report-2026.pdf`.
+    // A file name may look like a key: `report-2026.pdf`.
     if named_file(s) {
         return file(s);
     }
@@ -53,8 +53,8 @@ fn ticket(key: String) -> Artifact {
     }
 }
 
-/// A page, or the ticket a tracker's page ends in: `https://tracker.ya.ru/PAY-12`. A key inside a path
-/// (`/TEAM-2026/page`) is a part of the page's address.
+/// A page, or the ticket ending a tracker URL: `https://tracker.ya.ru/PAY-12`.
+/// A key inside a path (`/TEAM-2026/page`) is just part of the address.
 fn page_or_ticket(s: &str) -> Artifact {
     let address = s.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
     let last = address.rsplit('/').next().unwrap_or_default();
@@ -64,7 +64,7 @@ fn page_or_ticket(s: &str) -> Artifact {
     }
 }
 
-/// Whether `s` is a file's name by its extension: a dot and one to five letters and digits, a letter among them.
+/// File extension: dot plus 1-5 alphanumerics with at least one letter.
 fn named_file(s: &str) -> bool {
     s.rsplit_once('.').is_some_and(|(name, ext)| {
         !name.trim().is_empty()
@@ -81,7 +81,7 @@ fn file(s: &str) -> Artifact {
     }
 }
 
-/// A page without its scheme, `www.`, fragment, trailing slash and marketing parameters.
+/// Drops scheme, `www.`, fragment, trailing slash and marketing parameters.
 fn page(s: &str) -> Artifact {
     let folded = fold(s);
     let bare = folded.split_once("://").map_or(folded.as_str(), |(_, rest)| rest);
@@ -105,7 +105,7 @@ fn page(s: &str) -> Artifact {
     }
 }
 
-/// The ticket keys of `s` (`ABC-123`), their names in capitals.
+/// Ticket keys (`ABC-123`), uppercased.
 fn tickets(s: &str) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
     let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -137,8 +137,8 @@ fn tickets(s: &str) -> Vec<String> {
     out
 }
 
-/// What a word of a message points at: the pages in it (a tracker's page is its ticket), tickets written
-/// beside them, in capitals unless `any_case`, or the word as a page without its scheme.
+/// Artifacts in a word: pages (tracker pages become tickets), adjacent tickets (uppercase unless
+/// `any_case`), or a schemeless address.
 fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
     let mut out = Vec::new();
     let keys = |s: &str, out: &mut Vec<Artifact>| {
@@ -156,14 +156,14 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
             .map_or(0, |(i, c)| i + c.len_utf8());
         let end = at + 3 + address_len(&rest[at + 3..]);
         keys(&rest[..start], &mut out);
-        // Markup opened before the scheme is closed at the end of the address, in the same signs.
+        // Markup opened before the scheme closes after the address.
         let opening: String = rest[..start]
             .chars()
             .rev()
             .take_while(|c| "*_~`".contains(*c))
             .collect();
-        // The scanner may have stopped inside the closing signs: those that the rest of the word completes.
-        // The end of a sentence after the closing signs is not of the address.
+        // The scan may stop inside the closing signs: take those the rest completes.
+        // Sentence punctuation after them is not part of the address.
         let raw = rest[start..end].trim_end_matches(['.', ',', ';', '!', ':', '?']);
         let tail = &rest[start + raw.len()..];
         let closing = (1..=opening.len())
@@ -184,8 +184,7 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
     out
 }
 
-/// How long the address after `://` is: up to a sign that is not of an address, or a bracket that
-/// closes one opened before it.
+/// Address length after `://`: ends at a non-address char or unmatched bracket.
 fn address_len(s: &str) -> usize {
     let (mut round, mut square) = (0usize, 0usize);
     for (i, c) in s.char_indices() {
@@ -205,7 +204,7 @@ fn address_len(s: &str) -> usize {
     s.len()
 }
 
-/// A word without the signs of the sentence around it, and without markup that wraps it on both sides.
+/// Strips sentence punctuation and wrapping markup.
 fn bare_word(word: &str) -> &str {
     const SENTENCE: [char; 15] = [
         '(', ')', '[', ']', '<', '>', '«', '»', '"', '\'', '.', ',', ';', '!', ':',
@@ -221,7 +220,7 @@ fn bare_word(word: &str) -> &str {
     w
 }
 
-/// An address without its scheme: `www.` and a host, or a host whose last part is of letters, and a path.
+/// Schemeless address: `www.` and host, or host with alphabetic TLD and path.
 fn bare_page(word: &str) -> bool {
     let (host, path) = word.split_once('/').unwrap_or((word, ""));
     let top = host.rsplit_once('.').map_or("", |(_, top)| top);
@@ -229,7 +228,7 @@ fn bare_page(word: &str) -> bool {
     named && (!path.is_empty() || fold(host).starts_with("www."))
 }
 
-/// Whether `text` names `name` as a whole: `a.txt` is not in `data.txt`.
+/// Whole-name match: `a.txt` is not in `data.txt`.
 fn named_in(text: &str, name: &str) -> bool {
     !name.is_empty()
         && text
@@ -237,7 +236,7 @@ fn named_in(text: &str, name: &str) -> bool {
             .any(|(at, _)| !text[..at].ends_with(word_char) && !text[at + name.len()..].starts_with(word_char))
 }
 
-/// Whether a word may point at a ticket or a page at all: most words do not, and are not taken apart.
+/// Cheap prefilter: most words are not references.
 fn may_point(word: &str) -> bool {
     let (mut sign, mut dot) = (false, false);
     for &b in word.as_bytes() {
@@ -253,20 +252,20 @@ fn may_point(word: &str) -> bool {
     sign || dot && word.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"www."))
 }
 
-/// The texts of a message that are written in it: its own, its quote's and forwards'.
+/// Own, quoted and forwarded texts.
 fn texts(m: &MessageView) -> impl Iterator<Item = &str> {
     std::iter::once(m.text.as_str()).chain(m.quote.iter().chain(&m.forwarded).map(|q| q.text.as_str()))
 }
 
 impl Artifact {
-    /// Whether `m` points at it, or at something near.
+    /// Whether `m` mentions it or something close.
     pub fn is_in(&self, m: &MessageView) -> Points {
         let named = |name: &str| m.files.iter().any(|f| fold(f.trim()) == name);
         if self.id.strip_prefix("file:").is_some_and(named) {
             return Points::Exactly;
         }
         if self.id.starts_with("ticket:") {
-            // A key counts however it is written, but not inside a page's path: there it is the page's.
+            // Keys match in any case, but not inside a URL path.
             let has = texts(m)
                 .flat_map(str::split_whitespace)
                 .filter(|w| may_point(w))
@@ -309,7 +308,7 @@ impl Artifact {
         }
     }
 
-    /// What the server's search finds it by: of a page, the last part of its path, and the page.
+    /// Search queries: for a page, its last path segment and the page.
     pub fn queries(&self) -> Vec<String> {
         let Some(page) = self.id.strip_prefix("url:") else {
             return vec![self.shown.clone()];
@@ -320,7 +319,7 @@ impl Artifact {
     }
 }
 
-/// The artifacts a message points at, each once, at most fifty.
+/// Unique artifacts of a message, max 50.
 pub fn artifacts(m: &MessageView) -> Vec<Artifact> {
     let mut out: Vec<Artifact> = Vec::new();
     let found = texts(m)

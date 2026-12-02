@@ -1,6 +1,5 @@
-//! `statement_history`: who said what about a thing, in order. Telling what holds now from what held
-//! before is what models do worst, so every statement is given word for word, and none is called the
-//! winner.
+//! `statement_history`: who said what on a topic, in order. Statements are verbatim and none is declared
+//! current: models are bad at telling that.
 
 use std::collections::BTreeSet;
 
@@ -11,9 +10,9 @@ use crate::lang::{either, messages, tr};
 use crate::text::{Matcher, groups_text};
 use crate::work::{MAX_ANSWER, PAGE, Show, Work, merged, thread_of};
 
-/// Requests kept from the searches for what came after the latest statements, one a place.
+/// Requests reserved for reading after the latest statements, one per place.
 const AFTER: usize = 3;
-/// The most statements with fewer groups that are shown, and messages after each latest one.
+/// Max partial matches shown, and messages after each latest one.
 const MAX_REST: usize = 10;
 const NEXT: usize = 6;
 
@@ -25,7 +24,7 @@ pub fn of(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     work.keep_for_reads(AFTER);
     let (hits, left) = hits(work, &scope, &groups, &matcher)?;
     work.keep_for_reads(0);
-    // Those with all the groups, or with the most of them; the others may change what those say in fewer words.
+    // Statements with all (or most) groups; partial ones may still amend them.
     let want = hits.iter().map(|h| h.bits.count_ones()).max().unwrap_or(0);
     let (list, rest): (Vec<Hit>, Vec<Hit>) = hits.into_iter().partition(|h| h.bits.count_ones() == want);
     let mut list: Vec<MessageView> = list.into_iter().map(|h| h.m).collect();
@@ -59,7 +58,7 @@ pub fn of(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     };
     let skipped = list.len().saturating_sub(limit);
     if skipped > 0 {
-        // The first say how it began, the latest what holds now.
+        // The first show the origin, the latest the current state.
         let later = list.split_off(limit / 4);
         work.listing(&mut out, &list, show(cut, room / 4));
         out += &tr!(
@@ -94,8 +93,7 @@ pub fn of(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     Ok(work.finish(out, &scope, &[left, matcher.note()]))
 }
 
-/// What was written right after the latest statements, one a place (a chat or a thread): a
-/// cancellation is often there and names nothing.
+/// Messages right after the latest statements: cancellations often name nothing.
 fn after_latest(work: &mut Work, all: Vec<MessageView>) -> String {
     let mut out = either(
         "\nСразу после последних высказываний (отмена часто здесь и ничего не называет):\n",
@@ -150,18 +148,18 @@ fn after_latest(work: &mut Work, all: Vec<MessageView>) -> String {
     out
 }
 
-/// What was written after a message where it was written.
+/// Messages following a message in its place.
 struct Next {
     in_thread: bool,
     list: Vec<MessageView>,
-    /// What came right after was not read: `list` are the last ones, or none.
+    /// The immediate follow-up was not read: `list` holds the last ones, if any.
     gap: bool,
 }
 
 fn following(work: &mut Work, m: &MessageView) -> Option<Next> {
     if let Some(thread) = thread_of(m) {
         let page = work.thread(&m.chat, thread, None, PAGE)?;
-        // A thread is read from its end: what came right after may be further back.
+        // Threads are read from the end: the follow-up may be further back.
         let gap = page.more.is_some_and(|next| next > m.ts);
         let mut list = merged([page.messages]);
         list.retain(|x| x.ts > m.ts);
@@ -171,7 +169,7 @@ fn following(work: &mut Work, m: &MessageView) -> Option<Next> {
         } else {
             list[..n].to_vec()
         };
-        // A root whose replies were all deleted: what followed is in the chat.
+        // All replies deleted: look in the chat.
         if m.thread.is_some() || gap || !list.is_empty() {
             return Some(Next {
                 in_thread: true,
@@ -180,7 +178,7 @@ fn following(work: &mut Work, m: &MessageView) -> Option<Next> {
             });
         }
     }
-    // Deleted messages and notes take up a page: there may be nothing else in one.
+    // A page may hold only deleted messages and notes.
     let (mut list, mut after) = (Vec::new(), Some(m.ts));
     while let Some(from) = after
         && list.len() < NEXT

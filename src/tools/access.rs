@@ -1,5 +1,5 @@
-//! `request_access`: asks the user for chats. Mostik asks; the user picks from a list the agent never
-//! sees, and the plugin learns only of the chats given.
+//! `request_access`: asks the user for chats. The user picks from a list the agent never sees;
+//! the plugin learns only of the chats given.
 
 use mostik_plugin_api::guest::Answer;
 use mostik_plugin_api::limits::{MAX_LOOKING_FOR, MAX_WHY};
@@ -9,7 +9,7 @@ use crate::lang::either;
 use crate::text::one_line;
 
 pub fn request(args: &ToolArgs) -> Result<Answer, String> {
-    // As much as Mostik shows, on one line.
+    // One line, as long as Mostik shows.
     let words = |name: &str, most: usize| {
         let s = one_line(args.text(name).unwrap_or_default(), most - 1);
         match s.is_empty() {
