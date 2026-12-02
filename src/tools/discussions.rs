@@ -99,6 +99,34 @@ fn rank(list: &mut [Discussion]) {
     list.sort_by_key(|d| std::cmp::Reverse((d.bits.count_ones(), d.terms.len(), d.hits.len().min(5), d.last())));
 }
 
+/// Discussions of a chat whose messages read overlap are one: two hits far apart may be bridged by what
+/// was said between them.
+pub fn merge_overlaps(list: Vec<Discussion>) -> Vec<Discussion> {
+    let mut out: Vec<Discussion> = Vec::new();
+    for d in list {
+        let span = |d: &Discussion| d.all.as_ref().and_then(|a| Some((a.first()?.ts, a.last()?.ts)));
+        let overlaps = |o: &&mut Discussion| {
+            o.chat == d.chat
+                && o.thread.is_none()
+                && d.thread.is_none()
+                && matches!((span(o), span(&d)), (Some((a, b)), Some((c, e))) if a <= e && c <= b)
+        };
+        match out.iter_mut().find(overlaps) {
+            Some(o) => {
+                o.bits |= d.bits;
+                o.terms.extend(d.terms);
+                o.more |= d.more;
+                o.read = (o.read.0.min(d.read.0), o.read.1.max(d.read.1));
+                o.all = Some(merged([o.all.take().unwrap_or_default(), d.all.unwrap_or_default()]));
+                o.hits.extend(d.hits);
+                o.hits.sort_by_key(|h| h.m.ts);
+            }
+            None => out.push(d),
+        }
+    }
+    out
+}
+
 /// Reads the first discussions of `list` around what was found in them, while the call has requests.
 pub fn expand(work: &mut Work, list: &mut [Discussion], matcher: &Matcher) {
     for d in list {
@@ -144,7 +172,11 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
         }
         None => {
             let part = episode(&all, first, last, 0);
-            d.more = from > 0 && part.first().is_some_and(|m| m.ts <= from);
+            // It may go on before the page, or after the time it was read up to.
+            let before = from > 0 && part.first().is_some_and(|m| m.ts <= from);
+            let after =
+                until <= work.now.ts() && part.last().is_some_and(|m| m.ts.saturating_add(EPISODE_GAP) >= until);
+            d.more = before || after;
             part
         }
     };
@@ -168,6 +200,7 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     // The best are read: the words of the other groups may be in the replies around.
     let best = limit.min(list.len());
     expand(work, &mut list[..best], &matcher);
+    let mut list = merge_overlaps(list);
     rank(&mut list);
     let mut body = String::new();
     let mut shown = 0;
@@ -479,13 +512,25 @@ pub fn read(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         },
     );
     if let Some(last) = off.last() {
-        notes.push(tr!(
-            "Не поместилось: {}. Прочитать: read_discussion ref={}{}.",
-            "Did not fit: {}. To read: read_discussion ref={}{}.",
-            messages(off.len()),
-            work.chats.name(last),
-            if around { " mode=around" } else { "" }
-        ));
+        // In a thread, older replies are paged by `before`: the shown one right after those left out.
+        let next = list
+            .iter()
+            .find(|m| m.ts > last.ts && !off.iter().any(|o| key(o) == key(m)));
+        notes.push(match (thread, next) {
+            (Some(_), Some(next)) => tr!(
+                "Не поместилось: {}. Прочитать: read_discussion ref={} before={}.",
+                "Did not fit: {}. To read: read_discussion ref={} before={}.",
+                messages(off.len()),
+                given.trim_matches(['[', ']']),
+                work.chats.name(next)
+            ),
+            _ => tr!(
+                "Не поместилось: {}. Прочитать: read_discussion ref={} mode=around.",
+                "Did not fit: {}. To read: read_discussion ref={} mode=around.",
+                messages(off.len()),
+                work.chats.name(last)
+            ),
+        });
     }
     let scope = Scope {
         chats: vec![at.chat],
@@ -673,6 +718,23 @@ mod tests {
         assert!(out.contains("• [caaaaa:") && out.contains("‹решение?›"), "{out}");
         assert!(out.contains("Кто в этом участвовал:"), "{out}");
         assert!(host.asked.len() <= 10, "{:?}", host.asked);
+    }
+
+    #[test]
+    fn a_talk_bridged_by_other_messages_is_one_discussion() {
+        let messages = vec![
+            said("caaaaaa001", 100, "Анна", "Возврат денег как делаем"),
+            said("caaaaaa001", 90, "Борис", "по заявке"),
+            said("caaaaaa001", 80, "Вера", "а сроки"),
+            said("caaaaaa001", 70, "Борис", "две недели"),
+            said("caaaaaa001", 60, "Анна", "Возврат согласовали"),
+        ];
+        let mut host = Fake::new(vec![chat("caaaaaa001", "Оплата")], messages);
+        let out = call(&mut host, Lang::En, "find_discussions", json!({"terms": ["возврат"]})).unwrap();
+        assert!(
+            out.contains("Discussions found: 1") && out.contains("5 messages"),
+            "{out}"
+        );
     }
 
     #[test]
