@@ -4,6 +4,8 @@
 mod access;
 mod chat;
 mod discussions;
+mod evidence;
+mod file;
 mod history;
 mod people;
 mod questions;
@@ -55,6 +57,8 @@ fn run(host: &mut dyn Host, name: &str, args: &ToolArgs, now: Now) -> Result<Str
         "statement_history" => history::of(&mut work, args),
         "open_questions" => questions::open(&mut work, args),
         "trace_artifact" => trace::trace(&mut work, args),
+        "check_evidence" => evidence::check(&mut work, args),
+        "read_file" => file::read(&mut work, args),
         "list_participants" => people::list(&mut work, args),
         _ => Err(tr!("инструмента {name} нет", "no tool {name}")),
     }

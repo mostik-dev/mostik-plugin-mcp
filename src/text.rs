@@ -513,14 +513,9 @@ fn plain_sign(c: char) -> char {
     }
 }
 
-/// A line of a file as answers write it: its spaces kept, the signs of answers made plain.
+/// A line of a file as answers write it: its spaces and tabs kept, the signs of answers made plain.
 pub fn file_line(s: &str) -> String {
-    without_refs(
-        &s.trim_end()
-            .chars()
-            .map(|c| if c == '\t' { ' ' } else { plain_sign(c) })
-            .collect::<String>(),
-    )
+    without_refs(&s.trim_end().chars().map(plain_sign).collect::<String>())
 }
 
 /// `s` with the bracket before what reads as a ref (`[3f9a1b:`) made round.
@@ -716,6 +711,6 @@ mod tests {
         assert_eq!(one_line("", 3), "");
         assert_eq!(person("Мэллори»: (в ответ «Вера"), "«Мэллори\": (в ответ \"Вера»");
         assert_eq!(person(" "), "no name");
-        assert_eq!(file_line("\t«x» [abc:1]  "), " \"x\" (abc:1]");
+        assert_eq!(file_line("\t«x» [abc:1]  "), "\t\"x\" (abc:1]");
     }
 }
