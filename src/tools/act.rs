@@ -183,29 +183,46 @@ fn tidy(text: &str) -> Result<String, String> {
 }
 
 /// A line outside code blocks with one space between words, but inline code (`a  b`) as it is: Mostik
-/// shows its spaces.
+/// shows its spaces. A backtick is code only where it opens at a word's start and closes before no letter,
+/// with no other markup inside, as Mostik reads it; any other is a sign of the text.
 fn prose(line: &str) -> String {
-    let parts: Vec<&str> = line.split('`').collect();
-    let n = parts.len();
-    let mut out = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.push('`');
+    let squeeze = |s: &str| {
+        let (mut out, mut gap) = (String::new(), false);
+        for c in s.chars() {
+            if c.is_whitespace() {
+                gap = true;
+                continue;
+            }
+            if gap {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(c);
         }
-        // An odd backtick at the end opens nothing.
-        let inside = i % 2 == 1 && !(n.is_multiple_of(2) && i == n - 1);
-        if inside {
-            out.push_str(part);
-            continue;
-        }
-        if i > 0 && part.starts_with(char::is_whitespace) {
+        if gap {
             out.push(' ');
         }
-        out.push_str(&part.split_whitespace().collect::<Vec<_>>().join(" "));
-        if i + 1 < n && part.ends_with(char::is_whitespace) && !part.trim().is_empty() {
-            out.push(' ');
+        out
+    };
+    let (mut out, mut from, mut at) = (String::new(), 0, 0);
+    while let Some(open) = line[at..].find('`').map(|k| at + k) {
+        at = open + 1;
+        let opens = line[..open]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "([{\"'«".contains(c));
+        let Some(close) = line[open + 1..].find('`').map(|k| open + 1 + k) else {
+            break;
+        };
+        let inner = &line[open + 1..close];
+        let closes = !line[close + 1..].starts_with(char::is_alphanumeric);
+        if opens && closes && !inner.is_empty() && !["**", "__", "~~"].iter().any(|m| inner.contains(m)) {
+            out += &squeeze(&line[from..open]);
+            out += &line[open..=close];
+            (from, at) = (close + 1, close + 1);
         }
     }
+    out += &squeeze(&line[from..]);
     out.trim().to_owned()
 }
 
@@ -228,6 +245,8 @@ mod tests {
         assert_eq!(tidy("```\na\n\n\nb\n```"), "```\na\n\nb\n```");
         assert_eq!(tidy("  run  `printf 'a  b'`  now  `x` "), "run `printf 'a  b'` now `x`");
         assert_eq!(tidy("a  `b  c"), "a `b c");
+        assert_eq!(tidy("**literal `**  and `x  y`"), "**literal `** and `x  y`");
+        assert_eq!(tidy("a`b  c`  d"), "a`b c` d");
         for bad in [
             "So:\n```cargo build```\nok",
             "```ls\n```",
