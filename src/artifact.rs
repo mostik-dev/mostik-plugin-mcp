@@ -162,11 +162,12 @@ fn pointed(word: &str, any_case: bool) -> Vec<Artifact> {
             .rev()
             .take_while(|c| "*_~`".contains(*c))
             .collect();
-        let mut address = bare_word(&rest[start..end]);
-        // The scanner may have stopped inside the closing signs: as many of them as end the address.
-        if let Some(k) = (1..=opening.len()).rev().find(|&k| address.ends_with(&opening[..k])) {
-            address = &address[..address.len() - k];
-        }
+        // The scanner may have stopped inside the closing signs: those that the rest of the word completes.
+        let (raw, tail) = (&rest[start..end], &rest[end..]);
+        let closing = (1..=opening.len())
+            .rev()
+            .find(|&k| raw.ends_with(&opening[..k]) && tail.starts_with(&opening[k..]));
+        let address = &raw[..raw.len() - closing.unwrap_or(0)];
         let address = bare_word(address);
         if address.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
             out.push(page_or_ticket(address));
