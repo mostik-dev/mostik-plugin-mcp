@@ -237,11 +237,7 @@ impl<'a> Work<'a> {
 
     /// One read, if the call has a request left.
     fn read(&mut self, chat: &str, read: impl FnOnce(&mut dyn Host) -> Result<Page, String>) -> Option<Page> {
-        if self.left == 0 {
-            self.trouble(either("запросы этого вызова исчерпаны", "the requests of this call are spent").into());
-            return None;
-        }
-        self.left -= 1;
+        self.spend(1).ok()?;
         match read(&mut *self.host) {
             Ok(page) => {
                 self.looked.insert(chat.to_owned());
@@ -287,16 +283,32 @@ impl<'a> Work<'a> {
             .find(|m| m.ts == at.ts && m.thread == at.thread))
     }
 
+    /// Takes `n` requests of the call, or says it has none left.
+    fn spend(&mut self, n: usize) -> Result<(), String> {
+        if self.left < n {
+            let why: String = either("запросы этого вызова исчерпаны", "the requests of this call are spent").into();
+            self.trouble(why.clone());
+            return Err(why);
+        }
+        self.left -= n;
+        Ok(())
+    }
+
     pub fn members(&mut self, chat: &str) -> Result<(Vec<MemberView>, bool), String> {
+        self.spend(1)?;
         self.host.members(chat)
     }
 
+    /// A part of a file: Mostik reads the message again and the file, two requests.
     pub fn file(&mut self, at: &Ref, file: u16, offset: u32, limit: u32) -> Result<FilePart, String> {
+        self.spend(2)?;
         self.host.file(&at.chat, at.thread, at.ts, file, offset, limit)
     }
 
     /// What a search of `chats` costs: a direct chat one request, chats of a group together one when there
-    /// are three or more (Mostik searches their organization), else one each.
+    /// are three or more (Mostik searches their organization), else one each. The plugin does not know the
+    /// organizations: chats of several cost more, and Mostik then leaves those past its six requests
+    /// unsearched and says so, which the coverage tells.
     fn cost(&self, chats: &[String]) -> usize {
         let direct = chats
             .iter()
@@ -740,22 +752,25 @@ impl<'a> Work<'a> {
             );
         }
         if !self.partial.is_empty() {
-            out += &match scope.chats.len() >= TOGETHER {
-                true => either(
-                    " Поиск сразу по нескольким чатам даёт только новейшие совпадения по всей организации: для полноты \
-                     повторите с одним или двумя чатами в chats.",
-                    " A search of several chats at once gives only the newest matches of the whole organization: to be \
-                     complete, repeat with one or two chats in chats.",
-                )
-                .to_owned(),
-                false => {
-                    let queries: Vec<String> = self.partial.iter().map(|q| one_line(q, 80)).collect();
-                    tr!(
-                        " Сервер отдал только новейшее по: «{}» (уточните слова или период).",
-                        " The server gave only the newest for: «{}» (use more exact words or a period).",
-                        queries.join("», «")
-                    )
-                }
+            let groups = scope
+                .chats
+                .iter()
+                .filter(|c| self.chats.get(c).is_some_and(|c| !c.direct))
+                .count();
+            let queries: Vec<String> = self.partial.iter().map(|q| one_line(q, 80)).collect();
+            out += &match groups >= TOGETHER {
+                true => tr!(
+                    " Сервер отдал только новейшее по: «{}»; поиск сразу по нескольким чатам ищет по всей организации, \
+                     для полноты повторите с одним или двумя чатами в chats.",
+                    " The server gave only the newest for: «{}»; a search of several chats at once looks through the \
+                     whole organization, to be complete repeat with one or two chats in chats.",
+                    queries.join("», «")
+                ),
+                false => tr!(
+                    " Сервер отдал только новейшее по: «{}» (уточните слова или период).",
+                    " The server gave only the newest for: «{}» (use more exact words or a period).",
+                    queries.join("», «")
+                ),
             };
         }
         for note in notes.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
@@ -1030,6 +1045,7 @@ mod tests {
         assert!(work.history("caaaaaa1", None, 1).is_some() && work.after("caaaaaa1", 0, 1).is_some());
         assert!(work.history("caaaaaa1", None, 1).is_none());
         assert!(in_lang(Lang::En, || work.refusal()).contains("requests of this call are spent"));
+        assert!(work.members("caaaaaa1").is_err());
     }
 
     #[test]
