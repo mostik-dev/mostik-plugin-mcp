@@ -1,0 +1,25 @@
+[package]
+name = "mostik-plugin-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A Mostik plugin: MCP access to Telemost chats for AI agents"
+
+[lib]
+# A WebAssembly module: cargo build --release --target wasm32-unknown-unknown
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The tag of the first Mostik release with plugins once there is one.
+mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", branch = "plugins", features = ["guest"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Its own workspace: a worktree in .worktrees/ is not taken for a part of the checkout around it.
+[workspace]
