@@ -34,8 +34,19 @@ pub fn manifest() -> Manifest {
         tools: tools(),
         prompts: prompts(),
         icon: Some(guest::icon(include_bytes!("../icon.png"))),
+        publisher: Some(publisher().into()),
         ..Manifest::default()
     }
+}
+
+/// The publisher's key, the second line of `minisign.pub`: Mostik installs the module only with its
+/// signature by this key, `mostik_plugin_mcp.wasm.minisig`, which CI makes for every release.
+fn publisher() -> &'static str {
+    include_str!("../minisign.pub")
+        .lines()
+        .nth(1)
+        .unwrap_or_default()
+        .trim()
 }
 
 fn param(name: &str, kind: ParamKind, description: &str) -> ParamDecl {
@@ -661,6 +672,8 @@ mod tests {
         ru.validate().unwrap();
         en.validate().unwrap();
         assert!(ru.same_but_texts(&en) && en.same_but_texts(&ru));
+        // validate() takes it only as a minisign key.
+        assert!(en.publisher.is_some());
         assert_eq!(
             (ru.name.as_str(), en.name.as_str()),
             ("MCP для агентов", "MCP for agents")
