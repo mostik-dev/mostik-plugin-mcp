@@ -147,7 +147,8 @@ fn lines_of(text: &str, room: usize, more: bool) -> (String, u32) {
             break;
         }
         let own = line.trim_end_matches(['\n', '\r']);
-        let written = file_line(own);
+        // The spaces at the end of a whole line show nothing; those of a part of one are of the line.
+        let written = file_line(if whole { own.trim_end() } else { own });
         if out.len() + written.len() + 8 > room {
             if out.is_empty() {
                 // As much of it as fits: no character is longer written.
@@ -270,7 +271,9 @@ mod tests {
         assert!(out.ends_with("»…\n") && (taken as usize) < 1000);
         let (out, taken) = lines_of("начало\nконец без перевода", 1000, true);
         assert_eq!((out.as_str(), taken), ("«начало»\n", 7));
-        let (out, _) = lines_of("одна строка без конца", 1000, true);
-        assert_eq!(out, "«одна строка без конца»…\n");
+        let (out, _) = lines_of("одна строка без конца\t ", 1000, true);
+        assert_eq!(out, "«одна строка без конца\t »…\n");
+        let (out, taken) = lines_of(&format!("{} {}", "a".repeat(491), "b".repeat(600)), 500, true);
+        assert_eq!((out.matches(' ').count(), taken), (1, 492));
     }
 }
