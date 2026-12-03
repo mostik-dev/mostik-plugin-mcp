@@ -3,10 +3,10 @@
 use mostik_plugin_api::{MessageView, ToolArgs};
 
 use crate::lang::{either, messages, tr};
-use crate::work::{MAX_ANSWER, PAGE, Scope, Show, Work, merged};
+use crate::work::{PAGE, Scope, Work, merged};
 
 /// Max chats, one page each.
-const CHATS: usize = 4;
+pub const CHATS: usize = 4;
 
 pub fn waiting(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let names = args.texts("chats");
@@ -56,17 +56,7 @@ pub fn waiting(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             continue;
         }
         total += waits.len();
-        out += &format!("\n«{}»\n", work.chats.title(chat));
-        let room = MAX_ANSWER.saturating_sub(out.len()) / (chats.len() - i);
-        work.listing(
-            &mut out,
-            &waits,
-            Show {
-                cut: 400,
-                room,
-                ..Show::default()
-            },
-        );
+        work.chat_listing(&mut out, chat, "", &waits, 400, chats.len() - i);
     }
     if work.read_nothing() {
         return Err(work.refusal());

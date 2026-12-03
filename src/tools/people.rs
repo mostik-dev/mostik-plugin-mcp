@@ -84,7 +84,7 @@ mod tests {
         ];
         let out = call(&mut host, Lang::Ru, "list_participants", json!({"chat": "разработка"})).unwrap();
         assert!(
-            out.contains("«Анна» {админ, есть тёзка}\n«анна» {есть тёзка}\n«Я ()» {пользователь}\n"),
+            out.contains("«Анна» {админ, есть тёзка}\n«анна» {есть тёзка}\n«Я {}» {пользователь}\n"),
             "{out}"
         );
         let one = call(

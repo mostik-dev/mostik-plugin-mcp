@@ -6,7 +6,7 @@ use mostik_plugin_api::{MessageView, ToolArgs};
 use super::{limit, scope};
 use crate::lang::{either, messages, tr};
 use crate::text::one_line;
-use crate::work::{MAX_ANSWER, Show, Work, merged};
+use crate::work::{Work, merged};
 
 pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     // Sent as written, quoted in the answer.
@@ -55,20 +55,8 @@ pub fn find(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
             None => chats.push((m.chat.clone(), vec![m])),
         }
     }
-    let n = chats.len();
     for (i, (id, of)) in chats.iter().enumerate() {
-        out += &format!("\n«{}»\n", work.chats.title(id));
-        // Each chat gets a share of the room.
-        let room = MAX_ANSWER.saturating_sub(out.len()) / (n - i);
-        work.listing(
-            &mut out,
-            of,
-            Show {
-                cut: 300,
-                room,
-                ..Show::default()
-            },
-        );
+        work.chat_listing(&mut out, id, "", of, 300, chats.len() - i);
     }
     let notes = match over {
         0 => vec![],
@@ -112,8 +100,7 @@ mod tests {
         .unwrap();
         assert_eq!(host.asked, ["search {\"code\": 42} [x:1] «a»"]);
         assert!(
-            out.contains("for «(\"code\": 42) (x:1] \"a\"»")
-                || out.contains("Nothing was found for «(\"code\": 42) [x:1] \"a\"»"),
+            out.contains("Nothing was found for «{\"code\": 42} [x:1] \"a\"»"),
             "{out}"
         );
         let mut host = team();

@@ -103,7 +103,7 @@ pub fn trace(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
     let threads: BTreeSet<String> = list
         .iter()
         .chain(&near)
-        .filter_map(|m| Some(work.thread_ref(&m.chat, thread_of(m)?)))
+        .filter_map(|m| Some(work.chats.ref_of(&m.chat, None, thread_of(m)?)))
         .collect();
     if !threads.is_empty() {
         let more = and_more(threads.len().saturating_sub(15));

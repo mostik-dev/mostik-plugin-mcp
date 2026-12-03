@@ -5,7 +5,7 @@ use mostik_plugin_api::limits::MAX_FILE_TEXT;
 
 use super::discussions::gone;
 use crate::lang::{either, tr};
-use crate::text::{file_line, fold, one_line, person};
+use crate::text::{file_line, fold, one_line, person, unquoted};
 use crate::work::{Scope, Work};
 
 /// Max file bytes per answer.
@@ -104,20 +104,18 @@ fn pick(files: &[String], given: Option<&str>, name: &str) -> Result<usize, Stri
             )),
         };
     }
-    let bare = given
-        .strip_prefix('«')
-        .and_then(|g| g.strip_suffix('»'))
-        .unwrap_or(given);
-    let shown = |f: &String| fold(&one_line(f, usize::MAX));
-    let found: Vec<usize> = match files.iter().position(|f| shown(f) == fold(bare)) {
-        Some(i) => vec![i],
-        None => {
-            let start = fold(bare.strip_suffix('…').unwrap_or(bare));
-            (0..files.len())
-                .filter(|&i| !start.is_empty() && shown(&files[i]).starts_with(&start))
-                .collect()
-        }
-    };
+    let bare = unquoted(given);
+    // Whole names first, all of them: two names may show alike. A name cut with … may also be the start
+    // of others.
+    let shown = |i: &usize| fold(&one_line(&files[*i], usize::MAX));
+    let whole = |i: &usize| shown(i) == fold(bare);
+    let start = fold(bare.strip_suffix('…').unwrap_or(bare));
+    let mut found: Vec<usize> = (0..files.len()).filter(whole).collect();
+    if found.is_empty() || bare.ends_with('…') {
+        found = (0..files.len())
+            .filter(|i| whole(i) || !start.is_empty() && shown(i).starts_with(&start))
+            .collect();
+    }
     let bare = one_line(bare, 80);
     match found[..] {
         [i] => Ok(i),
@@ -249,7 +247,7 @@ mod tests {
             }
         }
         assert_eq!(lines.len(), 3000);
-        assert_eq!(lines[7], "«0007 \"ERROR\" (abc:1] (x)\tdone»");
+        assert_eq!(lines[7], "«0007 \"ERROR\" (abc:1] {x}\tdone»");
         let not_text = call(&mut host, Lang::En, "read_file", json!({"ref": name})).unwrap_err();
         assert!(
             not_text.contains("the file was not read") || not_text.contains("not a text file"),
@@ -260,6 +258,23 @@ mod tests {
                 .unwrap_err()
                 .contains("has no file 3")
         );
+        // Names that show alike, or one cut, are told apart by number.
+        let alike = MessageView {
+            files: vec!["a«b».txt".into(), "a\"b\".txt".into(), "ab…".into(), "abc.txt".into()],
+            ..said("caaaaaa001", 4, "Анна", "два")
+        };
+        host.messages.push(alike.clone());
+        let name = crate::refs::Chats::of(&host.chats, |_| true).name(&alike);
+        let told = call(&mut host, Lang::En, "read_file", json!({"ref": name, "file": "ab…"})).unwrap_err();
+        assert!(told.contains("fits several files"), "{told}");
+        let told = call(
+            &mut host,
+            Lang::En,
+            "read_file",
+            json!({"ref": name, "file": "«a\"b\".txt»"}),
+        )
+        .unwrap_err();
+        assert!(told.contains("fits several files"), "{told}");
     }
 
     #[test]

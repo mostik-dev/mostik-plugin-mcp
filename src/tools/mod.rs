@@ -8,7 +8,7 @@ mod discussions;
 mod evidence;
 mod file;
 mod history;
-mod inbox;
+pub mod inbox;
 mod people;
 mod questions;
 mod search;
@@ -22,7 +22,7 @@ use crate::lang::{chats, either, tr};
 use crate::manifest;
 use crate::text::{Group, Matcher, groups, one_line};
 use crate::time::Now;
-use crate::work::{Host, MAX_ANSWER, MAX_CHATS, Scope, Work};
+use crate::work::{Host, MAX_ANSWER, MAX_CHATS, Scope, Work, merged_bits};
 
 /// Max term groups, and synonyms in total.
 const MAX_GROUPS: usize = 6;
@@ -218,19 +218,11 @@ fn hits(work: &mut Work, scope: &Scope, groups: &[Group], matcher: &Matcher) -> 
     if work.all_refused() {
         return Err(work.refusal());
     }
-    found.sort_by(|(a, _), (b, _)| (a.ts, a.thread, &a.chat).cmp(&(b.ts, b.thread, &b.chat)));
-    found.dedup_by(|(a, bits), (b, kept)| {
-        let same = a.ts == b.ts && a.thread == b.thread && a.chat == b.chat;
-        if same {
-            *kept |= *bits;
-        }
-        same
-    });
-    let hits = found
+    let hits = merged_bits(found)
         .into_iter()
         .filter(|(m, _)| scope.has(m))
         .map(|(m, asked)| {
-            let (bits, terms) = matcher.matches(&m);
+            let (bits, terms, _) = matcher.matches(&m);
             Hit {
                 m,
                 bits: bits | asked,

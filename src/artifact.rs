@@ -81,21 +81,25 @@ fn file(s: &str) -> Artifact {
     }
 }
 
-/// Drops scheme, `www.`, fragment, trailing slash and marketing parameters.
+/// Drops scheme, user info, `www.`, fragment, trailing slash and marketing parameters. Only the host is
+/// in any case: a path or a parameter in another case may be another page.
 fn page(s: &str) -> Artifact {
-    let folded = fold(s);
-    let bare = folded.split_once("://").map_or(folded.as_str(), |(_, rest)| rest);
-    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    let bare = s.split_once("://").map_or(s, |(_, rest)| rest);
     let bare = bare.split('#').next().unwrap_or_default();
-    let (path, query) = bare.split_once('?').unwrap_or((bare, ""));
+    let (host, rest) = bare.split_at(bare.find(['/', '?']).unwrap_or(bare.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host).to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let kept: Vec<&str> = query
         .split('&')
         .filter(|p| {
-            let name = p.split('=').next().unwrap_or_default();
-            !p.is_empty() && !name.starts_with("utm_") && !matches!(name, "from" | "source" | "ref" | "t" | "s")
+            let name = p.split('=').next().unwrap_or_default().to_lowercase();
+            !p.is_empty()
+                && !name.starts_with("utm_")
+                && !matches!(name.as_str(), "from" | "source" | "ref" | "t" | "s")
         })
         .collect();
-    let mut id = format!("url:{}", path.trim_end_matches('/'));
+    let mut id = format!("url:{host}{}", path.trim_end_matches('/'));
     if !kept.is_empty() {
         id = format!("{id}?{}", kept.join("&"));
     }
@@ -371,15 +375,24 @@ mod tests {
 
     #[test]
     fn a_page_is_one_however_it_is_written() {
-        let id = artifact("https://wiki.ru/Pay/API/").id;
+        let id = artifact("https://Wiki.ru/pay/api/").id;
         for s in [
-            "http://www.wiki.ru/pay/api",
+            "HTTP://www.wiki.RU/pay/api",
             "wiki.ru/pay/api",
-            "https://wiki.ru/pay/api?utm_source=x#part",
+            "https://wiki.ru/pay/api?UTM_source=x#part",
         ] {
             assert_eq!(artifact(s).id, id, "{s}");
         }
         assert_ne!(artifact("https://wiki.ru/pay/api?page=2").id, id);
+        assert_ne!(artifact("https://wiki.ru/Pay/API").id, id);
+        assert_eq!(
+            artifact("https://alice:Secret@Example.com/Doc").id,
+            "url:example.com/Doc"
+        );
+        assert_eq!(
+            artifact("https://example.com/Release?key=ABC").is_in(&of("https://example.com/release?key=abc")),
+            Points::No
+        );
         assert_eq!(
             artifact("https://wiki.ru/pay/api").queries(),
             ["api", "wiki.ru/pay/api"]
@@ -391,7 +404,7 @@ mod tests {
         );
         assert_eq!(
             artifact("https://wiki.ru/TEAM-2026/plan").id,
-            "url:wiki.ru/team-2026/plan"
+            "url:wiki.ru/TEAM-2026/plan"
         );
         assert_eq!(artifact("Макет v2.fig").id, "file:макет v2.fig");
         assert_eq!(artifact("report-2026.pdf").id, "file:report-2026.pdf");
@@ -434,7 +447,7 @@ mod tests {
         assert_eq!(is("a.txt", &of("смотри data.txt")), Points::No);
         assert_eq!(is("a.txt", &of("смотри a.txt.")), Points::Exactly);
         assert_eq!(
-            is("https://wiki.ru/TEAM-2026/plan", &of("см. wiki.ru/team-2026/plan")),
+            is("https://wiki.ru/TEAM-2026/plan", &of("см. WIKI.ru/TEAM-2026/plan")),
             Points::Exactly
         );
         assert_eq!(is("TEAM-2026", &of("см. https://wiki.ru/TEAM-2026/plan")), Points::No);

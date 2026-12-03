@@ -202,17 +202,8 @@ fn clock_of(s: &str) -> Option<(i64, i64, i64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::{NOW, now};
     use mostik_plugin_api::{Lang, guest::in_lang};
-
-    // 2026-12-01 02:30 Moscow.
-    const NOW: u64 = 1_796_081_400_000_000;
-
-    fn now() -> Now {
-        Now(Clock {
-            ts: NOW,
-            utc_offset_min: 180,
-        })
-    }
 
     #[test]
     fn times_are_of_the_users_zone() {

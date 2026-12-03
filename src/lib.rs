@@ -17,11 +17,10 @@ mod work;
 use mostik_plugin_api::guest::{self, Answer, FilePart, Found, Page, Plugin, export_plugin};
 use mostik_plugin_api::{ChatView, Clock, Heard, Manifest, MemberView, ToolArgs};
 
-pub use manifest::manifest;
+use manifest::manifest;
 use time::Now;
 use work::Host;
 
-/// Mostik.
 struct Mostik;
 
 impl Host for Mostik {
@@ -79,29 +78,3 @@ impl Plugin for Mcp {
 }
 
 export_plugin!(Mcp);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mostik_plugin_api::{PluginReply, guest};
-
-    #[test]
-    fn the_manifest_is_in_the_language_of_the_call() {
-        for (call, name) in [
-            (r#"{"call":"manifest","lang":"ru"}"#, "MCP для агентов"),
-            (r#"{"call":"manifest","lang":"en"}"#, "MCP for agents"),
-            (r#"{"call":"manifest"}"#, "MCP for agents"),
-            (r#"{"call":"manifest","lang":"fr"}"#, "MCP for agents"),
-        ] {
-            let PluginReply::Manifest { manifest } = guest::handle::<Mcp>(call.as_bytes()) else {
-                panic!("{call}");
-            };
-            assert_eq!(
-                (manifest.id.as_str(), manifest.name.as_str()),
-                ("agents.mcp", name),
-                "{call}"
-            );
-            assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
-        }
-    }
-}

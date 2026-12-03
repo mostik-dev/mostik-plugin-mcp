@@ -4,7 +4,7 @@
 use mostik_plugin_api::{ChatView, MessageView};
 
 use crate::lang::{and_more, chats, either, tr};
-use crate::text::{Words, fold, one_line, stem, word_char};
+use crate::text::{Words, fold, one_line, stem, unquoted, word_char};
 
 /// A message ref.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,11 +182,7 @@ impl Chats {
     fn named(&self, name: &str, exact: bool) -> Result<String, String> {
         let given = name.trim();
         // Strip the quotes and prefix signs around a name.
-        let bare = given
-            .strip_prefix('«')
-            .and_then(|s| s.strip_suffix('»'))
-            .unwrap_or(given)
-            .trim();
+        let bare = unquoted(given);
         let plain = bare.trim_start_matches(['#', '@']).trim();
         let shown = one_line(given, TITLE);
         let titled = |s: &str| !s.is_empty() && self.views().any(|c| c.title.trim() == s);
@@ -403,16 +399,8 @@ fn from_base36(s: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::chat;
     use mostik_plugin_api::{Lang, guest::in_lang};
-
-    fn chat(id: &str, title: &str) -> ChatView {
-        ChatView {
-            id: id.into(),
-            title: title.into(),
-            read: true,
-            ..ChatView::default()
-        }
-    }
 
     fn some() -> Chats {
         let all = [

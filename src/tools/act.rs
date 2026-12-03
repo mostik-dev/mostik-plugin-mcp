@@ -11,6 +11,14 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
     if text.is_empty() {
         return Err(either("text пуст", "text is empty").into());
     }
+    // Outside code there are none.
+    if !draft && text.contains("\n\n\n") {
+        return Err(either(
+            "в коде больше одной пустой строки подряд: Мостик так не отправит, оставьте одну",
+            "more than one blank line in a row in code: Mostik does not send that, leave one",
+        )
+        .into());
+    }
     let allowed = if draft { &work.all } else { &work.writable };
     if allowed.is_empty() {
         return Err(either(
@@ -65,7 +73,7 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
                 return Err(tr!(
                     "сообщения {} нет: найдите его снова",
                     "there is no message {}: find it again",
-                    work.thread_ref(&chat, parent)
+                    work.chats.ref_of(&chat, None, parent)
                 ));
             }
             Some(parent)
@@ -74,68 +82,9 @@ pub fn message(work: &mut Work, args: &ToolArgs, draft: bool) -> Result<Answer, 
     Ok(Answer::Message { chat, thread, text })
 }
 
-/// Code fence languages: Mostik shows none, so they are dropped; any other word is code.
-const LANGUAGES: &[&str] = &[
-    "bash",
-    "c",
-    "c++",
-    "cpp",
-    "cs",
-    "csharp",
-    "css",
-    "csv",
-    "diff",
-    "dockerfile",
-    "go",
-    "graphql",
-    "html",
-    "http",
-    "ini",
-    "java",
-    "javascript",
-    "js",
-    "json",
-    "jsx",
-    "kotlin",
-    "kt",
-    "log",
-    "lua",
-    "makefile",
-    "markdown",
-    "md",
-    "nginx",
-    "patch",
-    "php",
-    "plaintext",
-    "powershell",
-    "proto",
-    "ps1",
-    "py",
-    "python",
-    "rb",
-    "ruby",
-    "rust",
-    "rs",
-    "scala",
-    "sh",
-    "shell",
-    "sql",
-    "swift",
-    "text",
-    "toml",
-    "ts",
-    "tsx",
-    "txt",
-    "typescript",
-    "xml",
-    "yaml",
-    "yml",
-    "zsh",
-];
-
-/// Normalizes `text` as Mostik accepts it: no leading/trailing space, no tabs, no indents or double
-/// spaces outside code, single blank lines, none around code blocks, fences on their own lines.
-/// Anything that would lose content is refused.
+/// Normalizes the text outside code as Mostik accepts it: no tabs, indents, double spaces or spaces at
+/// line ends, single blank lines, none around code blocks, fences on their own lines. Code goes as
+/// written: what Mostik would refuse or change in it is refused, as is anything that would lose content.
 fn tidy(text: &str) -> Result<String, String> {
     let bad = || {
         either(
@@ -144,18 +93,16 @@ fn tidy(text: &str) -> Result<String, String> {
         )
         .to_owned()
     };
-    let (mut code, mut out) = (false, Vec::<String>::new());
+    // Mostik shows a word after the opening fence as code, so a language name goes.
+    let tag = |s: &str| s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+#.-".contains(&b));
+    let (mut code, mut out, mut prose) = (false, Vec::<String>::new(), Vec::<&str>::new());
     for line in text.trim().lines() {
         if let Some(rest) = line.trim().strip_prefix("```") {
-            let language = !code && LANGUAGES.contains(&rest.to_lowercase().as_str());
-            if !(rest.is_empty() || language) || code && out.last().is_some_and(|l| l == "```") {
+            if !(rest.is_empty() || !code && tag(rest.trim())) || code && out.last().is_some_and(|l| l == "```") {
                 return Err(bad());
             }
-            // No blank line before an opening or after a closing fence.
             if !code {
-                while out.last().is_some_and(String::is_empty) {
-                    out.pop();
-                }
+                tidy_prose(&mut out, &mut prose);
             }
             code = !code;
             out.push("```".into());
@@ -164,32 +111,49 @@ fn tidy(text: &str) -> Result<String, String> {
         if line.contains("```") {
             return Err(bad());
         }
-        let line = match code {
-            true => line.trim_end().replace('\t', "    "),
-            false => prose(line),
-        };
-        let after_fence = !code && out.last().is_some_and(|l| l == "```");
-        if line.is_empty() && (out.last().is_some_and(String::is_empty) || after_fence) {
-            continue;
+        match code {
+            true => out.push(line.into()),
+            false => prose.push(line),
         }
-        out.push(line);
     }
     if code {
         return Err(bad());
     }
-    Ok(out.join("\n").trim().to_owned())
+    tidy_prose(&mut out, &mut prose);
+    // Only code may still have these.
+    let out = out.join("\n");
+    if out.contains('\t') {
+        return Err(either(
+            "табуляция в коде: отступы делайте пробелами",
+            "a tab in code: indent with spaces",
+        )
+        .into());
+    }
+    if out.lines().any(|l| l.trim_end() != l) {
+        return Err(either(
+            "пробелы в конце строки кода: Мостик их уберёт, уберите их сами",
+            "spaces at the end of a line of code: Mostik drops them, remove them",
+        )
+        .into());
+    }
+    Ok(out)
 }
 
-/// Collapses spaces outside inline code.
-fn prose(line: &str) -> String {
-    spaced(line).trim().to_owned()
+/// Tidies the lines of text between fences as one block: Mostik pairs markup over a whole block.
+/// Blank lines around a code block go.
+fn tidy_prose(out: &mut Vec<String>, prose: &mut Vec<&str>) {
+    let block = spaced(&prose.join("\n"));
+    prose.clear();
+    if !block.trim().is_empty() {
+        out.push(block.trim().to_owned());
+    }
 }
 
 /// Inline markers, paired as Mostik does: first closing match around non-empty text.
 const MARKERS: [&str; 5] = ["`", "**", "__", "~~", "++"];
 
-/// Collapses spaces outside inline code, parsing markup like Mostik: marker pairs, `[caption](address)`
-/// links and word-initial bare addresses are taken whole.
+/// Collapses spaces outside inline code, parsing markup like Mostik: marker pairs and word-initial bare
+/// addresses are taken whole. Code keeps its spaces, also at the start of a line.
 fn spaced(text: &str) -> String {
     let (mut out, mut plain, mut i) = (String::new(), 0, 0);
     while i < text.len() {
@@ -208,55 +172,29 @@ fn spaced(text: &str) -> String {
             continue;
         }
         let word_start = text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        i += link_len(rest)
-            .or_else(|| word_start.then(|| url_len(rest)).flatten())
+        i += word_start
+            .then(|| url_len(rest))
+            .flatten()
             .unwrap_or_else(|| rest.chars().next().map_or(1, char::len_utf8));
     }
     out + &squeeze(&text[plain..])
 }
 
-/// Collapses runs of spaces.
+/// Turns each run of whitespace into a space, or into a line break or one blank line if it has breaks.
 fn squeeze(s: &str) -> String {
-    let (mut out, mut gap) = (String::new(), false);
-    for c in s.chars() {
-        if c.is_whitespace() {
-            gap = true;
-            continue;
+    let (mut out, mut gap) = (String::new(), None);
+    for c in s.chars().map(Some).chain([None]) {
+        match c {
+            Some(c) if c.is_whitespace() => *gap.get_or_insert(0) += usize::from(c == '\n'),
+            c => {
+                if let Some(breaks) = gap.take() {
+                    out += [" ", "\n", "\n\n"][breaks.min(2)];
+                }
+                out.extend(c);
+            }
         }
-        if gap {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    if gap {
-        out.push(' ');
     }
     out
-}
-
-/// Length of a `[caption](address)` link at the start of `rest`, as Mostik finds it: one-line caption
-/// without `[`, `http(s)` or `mailto` address, optional `"title"`.
-fn link_len(rest: &str) -> Option<usize> {
-    let caption = rest.strip_prefix('[')?;
-    let mid = caption.find("](")?;
-    if mid == 0 || caption[..mid].contains(['[', '\n']) {
-        return None;
-    }
-    let target = &caption[mid + 2..];
-    let end = target.find(')')?;
-    let target = &target[..end];
-    if !["http://", "https://", "mailto:"].iter().any(|p| starts_ci(target, p)) {
-        return None;
-    }
-    if let Some(space) = target.find(|c: char| c.is_whitespace() || c.is_control()) {
-        let title = &target[space..];
-        let quoted = title.len() >= 3 && title.starts_with(" \"") && title.ends_with('"');
-        if space == 0 || !quoted || title.contains('\n') {
-            return None;
-        }
-    }
-    Some(1 + mid + 2 + end + 1)
 }
 
 /// Length of a bare `http(s)://` address, as Mostik finds it: up to space, `<`, `>` or `"`, minus trailing
@@ -298,11 +236,12 @@ mod tests {
         let tidy = |s| tidy(s).unwrap();
         assert_eq!(tidy("  One  two \n\n  - nested\tx  "), "One two\n\n- nested x");
         assert_eq!(
-            tidy("See:\n\n```rust\nfn  x() {\n\tbody  \n}\n```\n\nDone."),
+            tidy("See:\n\n```rust\nfn  x() {\n    body\n}\n```\n\nDone."),
             "See:\n```\nfn  x() {\n    body\n}\n```\nDone."
         );
         assert_eq!(tidy("One\n\n\n\nTwo"), "One\n\nTwo");
-        assert_eq!(tidy("```\na\n\n\nb\n```"), "```\na\n\nb\n```");
+        // Code goes as written, blank lines too: a send refuses more than one in a row, a draft takes them.
+        assert_eq!(tidy("```\na\n\n\nb\n```"), "```\na\n\n\nb\n```");
         assert_eq!(tidy("  run  `printf 'a  b'`  now  `x` "), "run `printf 'a  b'` now `x`");
         assert_eq!(tidy("a  `b  c"), "a `b c");
         assert_eq!(tidy("**literal `**  and `x  y`"), "**literal `** and `x  y`");
@@ -315,11 +254,24 @@ mod tests {
             tidy("https://example.org/c++  `printf 'a  b'; c++`"),
             "https://example.org/c++ `printf 'a  b'; c++`"
         );
-        assert_eq!(
-            tidy("[a  `b](https://e.org)  `c  d`  [x](http)  `e  f`"),
-            "[a `b](https://e.org) `c  d` [x](http) `e  f`"
-        );
         assert_eq!(tidy("xhttps://e.org/`a  b`"), "xhttps://e.org/`a  b`");
+        // Mostik pairs markers over the whole text between fences, not line by line.
+        assert_eq!(
+            tidy("Шаг 1: открой `config\nШаг 2: выполни `make  all`"),
+            "Шаг 1: открой `config\nШаг 2: выполни `make all`"
+        );
+        assert_eq!(
+            tidy("Run:\n  `git log\n    --oneline`  now\n```\nx\n```\n  `a\n```\ny  z\n```"),
+            "Run:\n`git log\n    --oneline` now\n```\nx\n```\n`a\n```\ny  z\n```"
+        );
+        // A language name after the opening fence goes, whatever it is.
+        for tag in ["hcl", "console", "mermaid", "jsonc", "dart", "c#", "objective-c"] {
+            assert_eq!(
+                super::tidy(&format!("```{tag}\nx\n```")).unwrap(),
+                "```\nx\n```",
+                "{tag}"
+            );
+        }
         for bad in [
             "So:\n```cargo build```\nok",
             "```ls\n```",
@@ -327,6 +279,11 @@ mod tests {
             "```\ncode",
             "run ```ls``` now",
             "```rust\n```",
+            "```rust ignore\nx\n```",
+            "```\nx\n```rust",
+            "```\n\tx\n```",
+            "```\nx  \n```",
+            "run `a\tb`",
         ] {
             assert!(super::tidy(bad).is_err(), "{bad}");
         }
@@ -375,5 +332,8 @@ mod tests {
         )
         .unwrap();
         assert!(draft.starts_with("Message { chat: \"c0a1b2ffff\""), "{draft}");
+        let spaced = json!({"text": "```\na\n\n\nb\n```", "chat": "Оплата: разработка"});
+        assert!(told(spaced.clone()).contains("more than one blank line in a row in code"));
+        assert!(call(&mut team(), Lang::En, "draft_message", spaced).is_ok());
     }
 }

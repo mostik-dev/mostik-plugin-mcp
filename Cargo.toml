@@ -8,7 +8,7 @@ description = "A Mostik plugin: MCP access to Telemost chats for AI agents"
 
 [lib]
 # A WebAssembly module: cargo build --release --target wasm32-unknown-unknown
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", branch = "plugins", features = ["guest"] }

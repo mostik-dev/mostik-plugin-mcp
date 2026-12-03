@@ -20,7 +20,7 @@ enum Standing {
     /// A possible answer follows.
     Answered(Box<MessageView>),
     /// The thread has unread replies.
-    Unread(u32),
+    Unread,
     /// What follows was not read.
     NotRead,
 }
@@ -135,7 +135,7 @@ pub fn open(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         ),
         (
             either("Ответы в треде, не прочитаны", "Replies in the thread, not read"),
-            |s| matches!(s, Standing::Unread(_)),
+            |s| matches!(s, Standing::Unread),
         ),
         (
             either("Что было после, не прочитано", "What came after, not read"),
@@ -253,7 +253,7 @@ fn standing_of(m: &MessageView, later: &[MessageView], asks: &[bool], thread_rea
     }
     match (asked, m.replies) {
         (true, _) => Standing::Asked,
-        (false, n) if n > 0 && !thread_read => Standing::Unread(n),
+        (false, 1..) if !thread_read => Standing::Unread,
         _ => Standing::Unanswered,
     }
 }
@@ -291,7 +291,7 @@ mod tests {
         assert!(matches!(of(&[q.clone(), late]), Standing::Answered(_)));
         let mut root = q.clone();
         root.replies = 2;
-        assert_eq!(of(&[root.clone(), said("c", 99, "Б", "Обед")]), Standing::Unread(2));
+        assert_eq!(of(&[root.clone(), said("c", 99, "Б", "Обед")]), Standing::Unread);
         let reply = MessageView {
             thread: Some(root.ts),
             ..said("c", 1, "Б", "Пятница")

@@ -47,11 +47,6 @@ pub struct Fake {
     pub files: Vec<(String, String)>,
     /// Requests made: `history <chat>`, `search <query>`, etc.
     pub asked: Vec<String>,
-    /// Refuse requests after this many, with this message.
-    pub refuse_after: Option<(usize, &'static str)>,
-    /// Chats where search fails, and whether only the newest are returned.
-    pub failed: Vec<String>,
-    pub partial: bool,
 }
 
 impl Fake {
@@ -60,14 +55,6 @@ impl Fake {
             chats,
             messages,
             ..Fake::default()
-        }
-    }
-
-    fn ask(&mut self, what: String) -> Result<(), String> {
-        self.asked.push(what);
-        match self.refuse_after {
-            Some((n, why)) if self.asked.len() > n => Err(why.into()),
-            _ => Ok(()),
         }
     }
 
@@ -102,7 +89,7 @@ impl Host for Fake {
     }
 
     fn history(&mut self, chat: &str, before: Option<u64>, limit: u16) -> Result<Page, String> {
-        self.ask(format!("history {chat}"))?;
+        self.asked.push(format!("history {chat}"));
         self.readable(chat)?;
         let mut list = self.of(chat, None);
         list.retain(|m| before.is_none_or(|b| m.ts < b));
@@ -110,7 +97,7 @@ impl Host for Fake {
     }
 
     fn after(&mut self, chat: &str, after: u64, limit: u16) -> Result<Page, String> {
-        self.ask(format!("after {chat}"))?;
+        self.asked.push(format!("after {chat}"));
         self.readable(chat)?;
         let mut list = self.of(chat, None);
         list.retain(|m| m.ts > after);
@@ -126,7 +113,7 @@ impl Host for Fake {
     }
 
     fn thread(&mut self, chat: &str, thread: u64, before: Option<u64>, limit: u16) -> Result<Page, String> {
-        self.ask(format!("thread {chat}"))?;
+        self.asked.push(format!("thread {chat}"));
         self.readable(chat)?;
         let mut list = self.of(chat, Some(thread));
         list.retain(|m| before.is_none_or(|b| m.ts < b));
@@ -134,10 +121,10 @@ impl Host for Fake {
     }
 
     fn search(&mut self, chats: &[String], query: &str, limit: u16) -> Result<Found, String> {
-        self.ask(format!("search {query}"))?;
+        self.asked.push(format!("search {query}"));
         let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
         let mut messages = Vec::new();
-        for chat in chats.iter().filter(|c| !self.failed.contains(c)) {
+        for chat in chats {
             let mut of: Vec<MessageView> = self
                 .messages
                 .iter()
@@ -150,13 +137,12 @@ impl Host for Fake {
         }
         Ok(Found {
             messages,
-            failed: chats.iter().filter(|c| self.failed.contains(c)).cloned().collect(),
-            partial: self.partial,
+            ..Found::default()
         })
     }
 
     fn members(&mut self, chat: &str) -> Result<(Vec<MemberView>, bool), String> {
-        self.ask(format!("members {chat}"))?;
+        self.asked.push(format!("members {chat}"));
         self.readable(chat)?;
         Ok((self.people.clone(), false))
     }
@@ -170,7 +156,7 @@ impl Host for Fake {
         offset: u32,
         limit: u32,
     ) -> Result<FilePart, String> {
-        self.ask(format!("file {chat}"))?;
+        self.asked.push(format!("file {chat}"));
         let m = self
             .messages
             .iter()
