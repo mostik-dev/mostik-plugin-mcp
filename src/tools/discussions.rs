@@ -185,7 +185,7 @@ fn expand_one(work: &mut Work, d: &mut Discussion, matcher: &Matcher) {
     // Hits are already matched.
     let found: BTreeSet<_> = d.hits.iter().map(|h| key(&h.m)).collect();
     for m in all.iter().filter(|m| !found.contains(&key(m))) {
-        let (bits, terms) = matcher.matches(m);
+        let (bits, terms, _) = matcher.matches(m);
         d.bits |= bits;
         d.terms.extend(terms);
     }

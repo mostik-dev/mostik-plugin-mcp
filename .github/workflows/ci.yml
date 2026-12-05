@@ -23,22 +23,32 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       release: ${{ steps.version.outputs.release }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Version
         id: version
         env:
           RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         run: |
+          set -euo pipefail
           base=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           version=$base
           if [ "$RELEASE" = true ]; then
             prefix="v${base%.*}."
-            last=$(git ls-remote --tags --refs origin \
-              | awk -v p="refs/tags/$prefix" 'index($2, p) == 1 { s = substr($2, length(p) + 1); if (s ~ /^[0-9]+$/) print s }' \
-              | sort -n | tail -1)
+            tags=$(git ls-remote --tags --refs origin)
+            # Patch numbers of the vX.Y.* tags, of all or only of those at commit $1.
+            patches() {
+              awk -v p="refs/tags/$prefix" -v sha="${1:-}" \
+                'index($2, p) == 1 && (sha == "" || $1 == sha) { s = substr($2, length(p) + 1); if (s ~ /^[0-9]+$/) print s }' \
+                <<< "$tags" | sort -n | tail -1
+            }
+            same=$(patches "$GITHUB_SHA")
+            last=$(patches)
             patch=${base##*.}
-            if [ -n "$last" ] && [ $((last + 1)) -gt "$patch" ]; then
+            # A re-run of a commit released already keeps its version.
+            if [ -n "$same" ]; then
+              patch=$same
+            elif [ -n "$last" ] && [ $((last + 1)) -gt "$patch" ]; then
               patch=$((last + 1))
             fi
             version="${base%.*}.$patch"
@@ -52,7 +62,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
           rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      # A release is built without a cache another run wrote.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.version.outputs.release != 'true'
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -67,13 +79,13 @@ jobs:
           git diff --stat
 
       - run: cargo build --locked --release --target wasm32-unknown-unknown
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mostik-plugin-mcp-${{ steps.version.outputs.version }}
           path: target/wasm32-unknown-unknown/release/mostik_plugin_mcp.wasm
           if-no-files-found: error
 
-  # Holds the publisher's key: actions pinned by SHA. The catalog takes the module only signed and attested.
+  # Holds the publisher's key. The catalog takes the module only signed and attested.
   release:
     needs: build
     if: needs.build.outputs.release == 'true'
@@ -86,13 +98,29 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.build.outputs.version }}
+      # Where main is now; checked again right before signing and before publishing.
+      MAIN_REF: repos/${{ github.repository }}/git/ref/heads/main
     steps:
+      # Only the head of main: a re-run of an older run signs and publishes nothing.
+      - name: Head of main
+        id: head
+        run: |
+          set -euo pipefail
+          head=$(gh api "$MAIN_REF" --jq .object.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::main is at $head now, not at $GITHUB_SHA: nothing is published"
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.head.outputs.current == 'true'
         with:
           name: mostik-plugin-mcp-${{ needs.build.outputs.version }}
 
       # The key is the secret MINISIGN_KEY of the organization; minisign.pub is its public half.
       - name: Sign
+        if: steps.head.outputs.current == 'true'
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
         run: |
@@ -101,6 +129,10 @@ jobs:
             exit 1
           fi
           sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+          if [ "$(gh api "$MAIN_REF" --jq .object.sha)" != "$GITHUB_SHA" ]; then
+            echo "::error::main has moved on from $GITHUB_SHA: it is not signed"
+            exit 1
+          fi
           printf '%s\n' "$MINISIGN_KEY" > "$RUNNER_TEMP/minisign.key"
           minisign -S -s "$RUNNER_TEMP/minisign.key" -m mostik_plugin_mcp.wasm
           rm "$RUNNER_TEMP/minisign.key"
@@ -109,14 +141,57 @@ jobs:
           minisign -V -p "$RUNNER_TEMP/minisign.pub" -m mostik_plugin_mcp.wasm
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.head.outputs.current == 'true'
         with:
           subject-path: mostik_plugin_mcp.wasm
 
+      # An existing tag is never moved and its assets are never replaced: a re-run adds to the release of this
+      # commit what it lacks, and only when what it will then hold verifies.
       - name: Publish v${{ needs.build.outputs.version }}
+        if: steps.head.outputs.current == 'true'
         run: |
-          if gh release view "v$VERSION" > /dev/null 2>&1; then
-            gh release upload "v$VERSION" mostik_plugin_mcp.wasm mostik_plugin_mcp.wasm.minisig --clobber
-          else
-            gh release create "v$VERSION" mostik_plugin_mcp.wasm mostik_plugin_mcp.wasm.minisig \
-              --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          set -euo pipefail
+          tag="v$VERSION"
+          assets=(mostik_plugin_mcp.wasm mostik_plugin_mcp.wasm.minisig)
+          at=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [ -n "$at" ] && [ "$at" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag is at $at, not at $GITHUB_SHA"
+            exit 1
           fi
+          released=false
+          have=""
+          if have=$(gh release view "$tag" --json assets --jq '.assets[].name' 2> /dev/null); then
+            released=true
+          fi
+          mkdir "$RUNNER_TEMP/pair"
+          for asset in "${assets[@]}"; do
+            if grep -qxF "$asset" <<< "$have"; then
+              gh release download "$tag" -p "$asset" -D "$RUNNER_TEMP/pair"
+            else
+              cp "$asset" "$RUNNER_TEMP/pair/"
+            fi
+          done
+          minisign -V -p "$RUNNER_TEMP/minisign.pub" -m "$RUNNER_TEMP/pair/mostik_plugin_mcp.wasm"
+          if [ "$(gh api "$MAIN_REF" --jq .object.sha)" != "$GITHUB_SHA" ]; then
+            echo "::error::main has moved on from $GITHUB_SHA: it is not published"
+            exit 1
+          fi
+          if [ "$released" = false ]; then
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          else
+            for asset in "${assets[@]}"; do
+              grep -qxF "$asset" <<< "$have" || gh release upload "$tag" "$asset"
+            done
+          fi
+          # A release `gh release create` left a draft (it publishes last) is published now, if of this commit.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ]; then
+            target=$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)
+            if [ "$target" != "$GITHUB_SHA" ]; then
+              echo "::error::the draft $tag is of $target, not of $GITHUB_SHA"
+              exit 1
+            fi
+            gh release edit "$tag" --draft=false
+          fi
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$tag" -D "$RUNNER_TEMP/release" -p mostik_plugin_mcp.wasm -p mostik_plugin_mcp.wasm.minisig
+          minisign -V -p "$RUNNER_TEMP/minisign.pub" -m "$RUNNER_TEMP/release/mostik_plugin_mcp.wasm"

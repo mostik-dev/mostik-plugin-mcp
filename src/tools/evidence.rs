@@ -7,7 +7,7 @@ use mostik_plugin_api::{MessageView, ToolArgs};
 use crate::cues::Cue;
 use crate::lang::{either, messages, plural, tr};
 use crate::refs::Ref;
-use crate::text::{Words, fold, one_line, person, word_char};
+use crate::text::{Words, fold, one_line, person, unquoted, word_char};
 use crate::work::{Scope, Work, merged};
 
 /// Request budget, reads only.
@@ -189,10 +189,10 @@ pub fn check(work: &mut Work, args: &ToolArgs) -> Result<String, String> {
         }
     }
     let head = tr!(
-        "Проверено: подтверждено {good} из {}. Подтверждается только то, что это написал этот автор, а не что это верно и \
-         ещё в силе.\n",
-        "Checked: {good} of {} confirmed. It is confirmed only that this author wrote it, not that it is true and still \
-         holds.\n",
+        "Проверено: подтверждено {good} из {}. Подтверждается только то, что это написал автор с таким отображаемым \
+         именем (имя выбирают сами, оно может повториться), а не что это верно и ещё в силе.\n",
+        "Checked: {good} of {} confirmed. It is confirmed only that an author of this display name wrote it (names are \
+         self-chosen and may repeat), not that it is true and still holds.\n",
         items.len()
     );
     let mut scope = Scope::default();
@@ -332,11 +332,10 @@ fn named(said: &str, claimed: &str) -> Named {
     if claimed.is_empty() {
         return Named::Whole;
     }
-    let claimed = claimed
-        .strip_prefix('«')
-        .and_then(|s| s.strip_suffix('»'))
-        .unwrap_or(claimed);
-    let (claimed, said) = (fold(&one_line(claimed, usize::MAX)), fold(&one_line(said, usize::MAX)));
+    let (claimed, said) = (
+        fold(&one_line(unquoted(claimed), usize::MAX)),
+        fold(&one_line(said, usize::MAX)),
+    );
     let given = name_parts(&claimed);
     if !given.iter().any(|p| p.chars().any(char::is_alphanumeric)) {
         return Named::No;
@@ -370,7 +369,7 @@ fn name_parts(s: &str) -> Vec<String> {
 
 #[derive(Debug, PartialEq)]
 enum Quoted {
-    /// Author's own words, ignoring case, spaces, quote, bracket and dash styles.
+    /// Author's own words, ignoring case, spaces, quote and dash styles.
     Exactly,
     /// Someone else's quoted or forwarded text.
     Others(String),
@@ -425,7 +424,8 @@ fn has(text: &str, want: &str, cut: bool) -> bool {
     })
 }
 
-/// Normalizes for comparison: folded, single spaces, signs as answers write them.
+/// Normalizes for comparison: folded, single spaces, any quote, apostrophe and dash alike; the rest as
+/// written, not as answers show it.
 fn plain(s: &str) -> String {
     let same: String = fold(s)
         .chars()
@@ -433,11 +433,6 @@ fn plain(s: &str) -> String {
             '«' | '»' | '“' | '”' | '„' => '"',
             '’' => '\'',
             '—' | '–' => '-',
-            '{' | '[' => '(',
-            '}' | ']' => ')',
-            '‹' => '<',
-            '›' | '↳' => '>',
-            '•' => '*',
             c => c,
         })
         .collect();
@@ -482,6 +477,9 @@ mod tests {
         assert_ne!(quoted(&of("Budget: 1.5 million"), "5 million"), Quoted::Exactly);
         assert_eq!(quoted(&of("Budget: 1.5 million."), "1.5 million"), Quoted::Exactly);
         assert_eq!(quoted(&of("Даём 110 дней"), "10 дней"), Quoted::Not);
+        // Braces are not brackets: a quote is checked against what was written.
+        assert_eq!(quoted(&of("роль {admin}"), "роль {admin}"), Quoted::Exactly);
+        assert_ne!(quoted(&of("роль {admin}"), "роль (admin)"), Quoted::Exactly);
         let reply = MessageView {
             quote: Some(QuoteView {
                 author: "Глеб".into(),
@@ -495,7 +493,7 @@ mod tests {
     #[test]
     fn an_author_is_named_by_the_words_of_the_name() {
         assert_eq!(named("Анна Петрова", "петрова анна"), Named::Whole);
-        assert_eq!(named("Анна  Петрова {QA}", "«Анна Петрова (QA)»"), Named::Whole);
+        assert_eq!(named("Анна  Петрова {QA}", "«Анна Петрова {QA}»"), Named::Whole);
         assert_eq!(named("Анна Петрова", "Анна"), Named::Partly);
         assert_eq!(named("Director (2026-11-01)", "Director"), Named::Partly);
         for (said, claimed) in [

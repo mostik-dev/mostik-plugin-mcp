@@ -411,29 +411,38 @@ impl<'g> Matcher<'g> {
         &s[..at]
     }
 
-    /// Groups (bits) and terms found in text, file names, quote and forwards of `m`.
-    pub fn matches(&self, m: &MessageView) -> (u32, Vec<String>) {
+    /// Groups (bits) and terms found in text, file names, quote and forwards of `m`, and the groups found
+    /// if the words not stemmed, out of budget, are taken for any form they may be.
+    pub fn matches(&self, m: &MessageView) -> (u32, Vec<String>, u32) {
         if self.groups.is_empty() {
-            return (0, Vec::new());
+            return (0, Vec::new(), 0);
         }
         let mut words = Words::of(self.some(&m.text));
         let inside = m.quote.iter().chain(&m.forwarded).map(|q| q.text.as_str());
         for text in m.files.iter().map(String::as_str).chain(inside) {
             words.add(self.some(text));
         }
-        // Positions of each stem by word number.
-        let mut at: Vec<Vec<usize>> = vec![Vec::new(); self.stems.len()];
+        // Positions of each stem by word number: verified, and with the words not stemmed.
+        let mut sure: Vec<Vec<usize>> = vec![Vec::new(); self.stems.len()];
+        let mut maybe = sure.clone();
         for i in 0..words.len() {
             for form in words.forms(i) {
-                for id in self.stems_of(form) {
-                    if at[id].last() != Some(&i) {
-                        at[id].push(i);
+                let (ids, guess) = self.stems_of(form);
+                for id in ids {
+                    let add = |at: &mut Vec<usize>| {
+                        if at.last() != Some(&i) {
+                            at.push(i);
+                        }
+                    };
+                    add(&mut maybe[id]);
+                    if !guess {
+                        add(&mut sure[id]);
                     }
                 }
             }
         }
         let id = |s: &String| self.stems.binary_search(&s.as_str()).ok();
-        let has = |t: &Term| {
+        let has = |t: &Term, at: &[Vec<usize>]| {
             let Some(ids) = t.stems.iter().map(id).collect::<Option<Vec<usize>>>() else {
                 return false;
             };
@@ -444,18 +453,22 @@ impl<'g> Matcher<'g> {
                     .all(|(n, id)| at[*id].binary_search(&(from + n)).is_ok())
             })
         };
-        let (mut bits, mut terms) = (0, Vec::new());
+        let (mut bits, mut more, mut terms) = (0, 0, Vec::new());
         for (i, group) in self.groups.iter().enumerate() {
-            for term in group.iter().filter(|t| has(t)) {
-                bits |= 1 << i;
-                terms.push(term.text.clone());
+            for term in group {
+                if has(term, &sure) {
+                    bits |= 1 << i;
+                    terms.push(term.text.clone());
+                } else if has(term, &maybe) {
+                    more |= 1 << i;
+                }
             }
         }
-        (bits, terms)
+        (bits, terms, bits | more)
     }
 
-    /// Ids of stems that `form` is a form of.
-    fn stems_of(&self, form: &str) -> Vec<usize> {
+    /// Ids of stems that `form` is a form of; out of budget, those it may be a form of, and `true`.
+    fn stems_of(&self, form: &str) -> (Vec<usize>, bool) {
         let first = self
             .stems
             .partition_point(|s| *s < form.get(..form.chars().next().map_or(0, char::len_utf8)).unwrap_or(""));
@@ -464,30 +477,27 @@ impl<'g> Matcher<'g> {
             .filter(|&i| form.starts_with(short(self.stems[i])))
             .collect();
         if may.is_empty() {
-            return may;
+            return (may, false);
         }
         if let Some(ids) = self.known.borrow().get(form) {
-            return ids.clone();
+            return (ids.clone(), false);
         }
-        let ids: Vec<usize> = match self.stemmed.get() {
-            // Out of budget: a stem prefix counts as a match.
-            0 => may.into_iter().filter(|&i| form.starts_with(self.stems[i])).collect(),
-            left => {
-                self.stemmed.set(left - 1);
-                let own = stem(form);
-                may.into_iter().filter(|&i| self.stems[i] == own).collect()
-            }
+        let Some(left) = self.stemmed.get().checked_sub(1) else {
+            return (may, true);
         };
+        self.stemmed.set(left);
+        let own = stem(form);
+        let ids: Vec<usize> = may.into_iter().filter(|&i| self.stems[i] == own).collect();
         let mut known = self.known.borrow_mut();
         if known.len() < MAX_STEMMED {
             known.insert(form.to_owned(), ids.clone());
         }
-        ids
+        (ids, false)
     }
 }
 
 /// `s` on one line, at most `cut` chars, with the answer's markup signs replaced, so it cannot pose as
-/// a line, quote, mark, ref or link. Lines join with ` / `, spaces collapse.
+/// a line, quote, ref or link. Lines join with ` / `, spaces collapse.
 pub fn one_line(s: &str, cut: usize) -> String {
     cut_line(s, cut).0
 }
@@ -529,8 +539,6 @@ fn plain_sign(c: char) -> char {
         '«' | '»' | '“' | '”' | '„' => '"',
         '‹' => '<',
         '›' | '↳' => '>',
-        '{' => '(',
-        '}' => ')',
         '•' => '*',
         c => c,
     }
@@ -541,7 +549,8 @@ pub fn file_line(s: &str) -> String {
     without_refs(&s.chars().map(plain_sign).collect::<String>())
 }
 
-/// Rounds the bracket of anything that looks like a ref (`[3f9a1b:`).
+/// Rounds the bracket of anything that looks like a ref (`[3f9a1b:`) or that Mostik takes for a link
+/// (`{link:`). Other braces stay as they are.
 fn without_refs(s: &str) -> String {
     let b = s.as_bytes();
     let reads = |at: usize| {
@@ -550,9 +559,19 @@ fn without_refs(s: &str) -> String {
     };
     let mut out = String::with_capacity(s.len());
     for (i, c) in s.char_indices() {
-        out.push(if c == '[' && reads(i + 1) { '(' } else { c });
+        let mark = c == '[' && reads(i + 1) || c == '{' && s[i + 1..].starts_with("link:");
+        out.push(if mark { '(' } else { c });
     }
     out
+}
+
+/// `s` without the «» an answer put around it.
+pub fn unquoted(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('«')
+        .and_then(|s| s.strip_suffix('»'))
+        .unwrap_or(s)
+        .trim()
 }
 
 /// A person's name in «»; names contain none.
@@ -659,7 +678,10 @@ mod tests {
             ..MessageView::default()
         };
         let g = groups(&["срок оплаты|оплата", "срок"]);
-        assert_eq!(Matcher::new(&g).matches(&m), (3, vec!["оплата".into(), "срок".into()]));
+        assert_eq!(
+            Matcher::new(&g).matches(&m),
+            (3, vec!["оплата".into(), "срок".into()], 3)
+        );
     }
 
     #[test]
@@ -682,12 +704,12 @@ mod tests {
         // No word is cut into another.
         let cut = format!("{}срокировка", " ".repeat(AT_LEAST - "срок".len()));
         assert_eq!(matcher.matches(&of(cut)).0, 0);
-        // Distinct words that only share the prefix.
+        // Distinct words that only share the prefix: past the budget they may match, unchecked.
         let words: String = (0..MAX_STEMMED + 10)
             .map(|i| format!("возврат{} ", base26(i)))
             .collect();
         let fresh = Matcher::new(&g);
-        assert_eq!(fresh.matches(&of(words)).0, 1);
+        assert_eq!(fresh.matches(&of(words)), (0, vec![], 1));
     }
 
     fn base26(mut n: usize) -> String {
@@ -727,13 +749,16 @@ mod tests {
         assert_eq!(one_line(&gap, 120), "Удаляем . / Итог: не удаляем");
         assert_eq!(one_line(&gap, 15), "Удаляем . / Ито…");
         assert_eq!(
-            one_line("{link:x:1} «да» ‹решение?› • ↳", 100),
-            "(link:x:1) \"да\" <решение?> * >"
+            one_line("{link:x:1} «да» ‹решение?› • ↳ {admin}", 100),
+            "(link:x:1} \"да\" <решение?> * > {admin}"
         );
         assert_eq!(one_line(&"слово\n".repeat(50_000), 10).chars().count(), 11);
         assert_eq!(one_line("", 3), "");
         assert_eq!(person("Мэллори»: (в ответ «Вера"), "«Мэллори\": (в ответ \"Вера»");
         assert_eq!(person(" "), "no name");
-        assert_eq!(file_line("\t«x» [abc:1]  "), "\t\"x\" (abc:1]  ");
+        assert_eq!(
+            file_line("\t«x» [abc:1] {\"a\": {link:1}}  "),
+            "\t\"x\" (abc:1] {\"a\": (link:1}}  "
+        );
     }
 }
